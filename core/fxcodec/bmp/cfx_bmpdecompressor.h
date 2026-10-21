@@ -11,12 +11,13 @@
 
 #include <vector>
 
-#include "core/fxcodec/bmp/bmp_decoder.h"
 #include "core/fxcodec/bmp/fx_bmp.h"
+#include "core/fxcodec/progressive_decoder_context.h"
 #include "core/fxcrt/data_vector.h"
 #include "core/fxcrt/retain_ptr.h"
+#include "core/fxcrt/span.h"
 #include "core/fxcrt/unowned_ptr.h"
-#include "third_party/base/containers/span.h"
+#include "core/fxge/dib/fx_dib.h"
 
 class CFX_CodecMemory;
 
@@ -29,17 +30,15 @@ class CFX_BmpDecompressor {
   explicit CFX_BmpDecompressor(const CFX_BmpContext* context);
   ~CFX_BmpDecompressor();
 
-  BmpDecoder::Status DecodeImage();
-  BmpDecoder::Status ReadHeader();
+  ProgressiveDecoderContext::Status DecodeImage();
+  ProgressiveDecoderContext::Status ReadHeader();
   void SetInputBuffer(RetainPtr<CFX_CodecMemory> codec_memory);
   FX_FILESIZE GetAvailInput() const;
 
-  const std::vector<uint32_t>* palette() const { return &palette_; }
+  pdfium::span<const FX_ARGB> palette() const { return palette_; }
   uint32_t width() const { return width_; }
   uint32_t height() const { return height_; }
   int32_t components() const { return components_; }
-  bool img_tb_flag() const { return img_tb_flag_; }
-  int32_t pal_num() const { return pal_num_; }
   int32_t dpi_x() const { return dpi_x_; }
   int32_t dpi_y() const { return dpi_y_; }
 
@@ -54,16 +53,16 @@ class CFX_BmpDecompressor {
 
   enum class PalType : bool { kNew, kOld };
 
-  BmpDecoder::Status ReadBmpHeader();
-  BmpDecoder::Status ReadBmpHeaderIfh();
-  BmpDecoder::Status ReadBmpHeaderDimensions();
-  BmpDecoder::Status ReadBmpBitfields();
-  BmpDecoder::Status ReadBmpPalette();
+  ProgressiveDecoderContext::Status ReadBmpHeader();
+  ProgressiveDecoderContext::Status ReadBmpHeaderIfh();
+  ProgressiveDecoderContext::Status ReadBmpHeaderDimensions();
+  ProgressiveDecoderContext::Status ReadBmpBitfields();
+  ProgressiveDecoderContext::Status ReadBmpPalette();
   bool GetDataPosition(uint32_t cur_pos);
   void ReadNextScanline();
-  BmpDecoder::Status DecodeRGB();
-  BmpDecoder::Status DecodeRLE8();
-  BmpDecoder::Status DecodeRLE4();
+  ProgressiveDecoderContext::Status DecodeRGB();
+  ProgressiveDecoderContext::Status DecodeRLE8();
+  ProgressiveDecoderContext::Status DecodeRLE4();
   bool ReadAllOrNone(pdfium::span<uint8_t> buf);
   void SaveDecodingStatus(DecodeStatus status);
   bool ValidateColorIndex(uint8_t val) const;
@@ -73,7 +72,7 @@ class CFX_BmpDecompressor {
 
   UnownedPtr<const CFX_BmpContext> const context_;
   DataVector<uint8_t> out_row_buffer_;
-  std::vector<uint32_t> palette_;
+  std::vector<FX_ARGB> palette_;
   uint32_t header_offset_ = 0;
   uint32_t width_ = 0;
   uint32_t height_ = 0;
@@ -84,7 +83,6 @@ class CFX_BmpDecompressor {
   bool img_tb_flag_ = false;
   uint16_t bit_counts_ = 0;
   uint32_t color_used_ = 0;
-  int32_t pal_num_ = 0;
   PalType pal_type_ = PalType::kNew;
   uint32_t data_offset_ = 0;
   uint32_t data_size_ = 0;

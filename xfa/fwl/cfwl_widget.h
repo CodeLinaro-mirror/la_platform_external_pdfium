@@ -10,6 +10,7 @@
 #include <stdint.h>
 
 #include "core/fxcrt/fx_coordinates.h"
+#include "core/fxcrt/mask.h"
 #include "core/fxcrt/unowned_ptr.h"
 #include "core/fxcrt/widestring.h"
 #include "core/fxge/dib/fx_dib.h"
@@ -24,24 +25,44 @@
 #include "xfa/fwl/fwl_widgethit.h"
 #include "xfa/fwl/ifwl_widgetdelegate.h"
 
+namespace pdfium {
+
 class CFWL_App;
 class CFWL_Event;
 class CFWL_Widget;
 class IFWL_ThemeProvider;
 
-#define FWL_STYLE_WGT_OverLapper 0
-#define FWL_STYLE_WGT_Popup (1L << 0)
-#define FWL_STYLE_WGT_Child (2L << 0)
-#define FWL_STYLE_WGT_WindowTypeMask (3L << 0)
-#define FWL_STYLE_WGT_Border (1L << 2)
-#define FWL_STYLE_WGT_VScroll (1L << 11)
-#define FWL_STYLE_WGT_Group (1L << 22)
-#define FWL_STYLE_WGT_NoBackground (1L << 28)
+enum class WidgetStyle : uint32_t {
+  kOverLapper = 0,
+  kPopup = 1L << 0,
+  kChild = 2L << 0,
+  kBorder = 1L << 2,
+  kVScroll = 1L << 11,
+  kGroup = 1L << 22,
+  kNoBackground = 1L << 28,
+};
 
-#define FWL_STATE_WGT_Disabled (1L << 2)
-#define FWL_STATE_WGT_Focused (1L << 4)
-#define FWL_STATE_WGT_Invisible (1L << 5)
-#define FWL_STATE_WGT_MAX 6
+inline constexpr Mask<WidgetStyle> kWidgetStyleWindowTypeMask = {
+    WidgetStyle::kPopup, WidgetStyle::kChild};
+
+// Widget state flags. Per-widget state values (kHovered/kPressed and the
+// checkbox-specific Check* bits, which are also shared by some buttons) are
+// folded into this enum because they all live in CFWL_Widget::Properties
+// `states_`.
+enum class WidgetState : uint32_t {
+  // Used by CFWL_Caret.
+  kCaretHighlight = 1L << 0,
+  kDisabled = 1L << 2,
+  kFocused = 1L << 4,
+  kInvisible = 1L << 5,
+  kHovered = 1L << 6,
+  kPressed = 1L << 7,
+  kCheckboxChecked = 1L << 8,
+  kCheckboxNeutral = 2L << 8,
+  kCheckboxCheckMask = 3L << 8,
+  // Aliases the same bit as kCheckboxChecked; widgets only use one role.
+  kPushbuttonDefault = 1L << 8,
+};
 
 enum class FWL_Type {
   Unknown = 0,
@@ -79,9 +100,9 @@ class CFWL_Widget : public cppgc::GarbageCollected<CFWL_Widget>,
 
   class Properties {
    public:
-    uint32_t m_dwStyles = FWL_STYLE_WGT_Child;  // Mask of FWL_STYLE_*_*.
-    uint32_t m_dwStyleExts = 0;                 // Mask of FWL_STYLEEXT_*_*.
-    uint32_t m_dwStates = 0;                    // Mask of FWL_STATE_*_*.
+    Mask<WidgetStyle> styles_ = WidgetStyle::kChild;
+    uint32_t style_exts_ = 0;  // Mask of FWL_STYLEEXT_*_*.
+    Mask<WidgetState> states_;
   };
 
   class ScopedUpdateLock {
@@ -108,8 +129,8 @@ class CFWL_Widget : public cppgc::GarbageCollected<CFWL_Widget>,
   virtual CFX_RectF GetClientRect();
   virtual void ModifyStyleExts(uint32_t dwStyleExtsAdded,
                                uint32_t dwStyleExtsRemoved);
-  virtual void SetStates(uint32_t dwStates);
-  virtual void RemoveStates(uint32_t dwStates);
+  virtual void SetStates(Mask<WidgetState> states);
+  virtual void ClearStates(Mask<WidgetState> states);
   virtual void Update() = 0;
   virtual FWL_WidgetHit HitTest(const CFX_PointF& point);
   virtual void DrawWidget(CFGAS_GEGraphics* pGraphics,
@@ -127,38 +148,38 @@ class CFWL_Widget : public cppgc::GarbageCollected<CFWL_Widget>,
   bool IsPopup() const;
   bool IsChild() const;
 
-  CFWL_WidgetMgr* GetWidgetMgr() const { return m_pWidgetMgr; }
-  CFWL_Widget* GetOuter() const { return m_pOuter; }
+  CFWL_WidgetMgr* GetWidgetMgr() const { return widget_mgr_; }
+  CFWL_Widget* GetOuter() const { return outer_; }
   CFWL_Widget* GetOutmost() const;
 
-  void ModifyStyles(uint32_t dwStylesAdded, uint32_t dwStylesRemoved);
-  uint32_t GetStyleExts() const { return m_Properties.m_dwStyleExts; }
-  uint32_t GetStates() const { return m_Properties.m_dwStates; }
+  void SetStyles(Mask<WidgetStyle> styles);
+  uint32_t GetStyleExts() const { return properties_.style_exts_; }
+  Mask<WidgetState> GetStates() const { return properties_.states_; }
 
   CFX_PointF TransformTo(CFWL_Widget* pWidget, const CFX_PointF& point);
   CFX_Matrix GetMatrix() const;
   IFWL_ThemeProvider* GetThemeProvider() const;
-  void SetDelegate(IFWL_WidgetDelegate* delegate) { m_pDelegate = delegate; }
+  void SetDelegate(IFWL_WidgetDelegate* delegate) { delegate_ = delegate; }
   IFWL_WidgetDelegate* GetDelegate() {
-    return m_pDelegate ? m_pDelegate.Get() : this;
+    return delegate_ ? delegate_.Get() : this;
   }
   const IFWL_WidgetDelegate* GetDelegate() const {
-    return m_pDelegate ? m_pDelegate.Get() : this;
+    return delegate_ ? delegate_.Get() : this;
   }
 
-  CFWL_App* GetFWLApp() const { return m_pFWLApp; }
-  uint64_t GetEventKey() const { return m_nEventKey; }
-  void SetEventKey(uint64_t key) { m_nEventKey = key; }
+  CFWL_App* GetFWLApp() const { return fwlapp_; }
+  uint64_t GetEventKey() const { return event_key_; }
+  void SetEventKey(uint64_t key) { event_key_ = key; }
 
-  AdapterIface* GetAdapterIface() const { return m_pAdapterIface; }
-  void SetAdapterIface(AdapterIface* pItem) { m_pAdapterIface = pItem; }
+  AdapterIface* GetAdapterIface() const { return adapter_iface_; }
+  void SetAdapterIface(AdapterIface* pItem) { adapter_iface_ = pItem; }
   void RepaintRect(const CFX_RectF& pRect);
 
  protected:
   CFWL_Widget(CFWL_App* app, const Properties& properties, CFWL_Widget* pOuter);
 
   bool IsEnabled() const;
-  bool IsLocked() const { return m_iLock > 0; }
+  bool IsLocked() const { return lock_ > 0; }
   bool HasBorder() const;
   CFX_RectF GetEdgeRect() const;
   float GetCXBorderSize() const;
@@ -176,17 +197,18 @@ class CFWL_Widget : public cppgc::GarbageCollected<CFWL_Widget>,
                   CFWL_ThemePart::Part iPartBorder,
                   const CFX_Matrix& pMatrix);
 
-  Properties m_Properties;
-  CFX_RectF m_WidgetRect;
+  Properties properties_;
+  CFX_RectF widget_rect_;
 
  private:
-  void LockUpdate() { m_iLock++; }
+  void LockUpdate() { lock_++; }
   void UnlockUpdate() {
-    if (IsLocked())
-      m_iLock--;
+    if (IsLocked()) {
+      lock_--;
+    }
   }
 
-  CFWL_Widget* GetParent() const { return m_pWidgetMgr->GetParentWidget(this); }
+  CFWL_Widget* GetParent() const { return widget_mgr_->GetParentWidget(this); }
   CFX_SizeF GetOffsetFromParent(CFWL_Widget* pParent);
   void DrawBackground(CFGAS_GEGraphics* pGraphics,
                       CFWL_ThemePart::Part iPartBk,
@@ -194,13 +216,19 @@ class CFWL_Widget : public cppgc::GarbageCollected<CFWL_Widget>,
   void NotifyDriver();
   bool IsParent(CFWL_Widget* pParent);
 
-  int32_t m_iLock = 0;
-  uint64_t m_nEventKey = 0;
-  cppgc::Member<AdapterIface> m_pAdapterIface;
-  cppgc::Member<CFWL_App> const m_pFWLApp;
-  cppgc::Member<CFWL_WidgetMgr> const m_pWidgetMgr;
-  cppgc::Member<IFWL_WidgetDelegate> m_pDelegate;
-  cppgc::Member<CFWL_Widget> const m_pOuter;
+  int32_t lock_ = 0;
+  uint64_t event_key_ = 0;
+  cppgc::Member<AdapterIface> adapter_iface_;
+  cppgc::Member<CFWL_App> const fwlapp_;
+  cppgc::Member<CFWL_WidgetMgr> const widget_mgr_;
+  cppgc::Member<IFWL_WidgetDelegate> delegate_;
+  cppgc::Member<CFWL_Widget> const outer_;
 };
+
+}  // namespace pdfium
+
+// TODO(crbug.com/42271761): Remove.
+using pdfium::CFWL_Widget;
+using pdfium::FWL_Type;
 
 #endif  // XFA_FWL_CFWL_WIDGET_H_

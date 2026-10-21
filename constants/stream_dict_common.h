@@ -8,11 +8,16 @@
 namespace pdfium {
 namespace stream {
 
-extern const char kLength[];
-extern const char kFilter[];
-extern const char kDecodeParms[];
-extern const char kF[];
-extern const char kDL[];
+// ISO 32000-1:2008 spec, table 5.
+// Entries common to all stream dictionaries.
+//
+// TODO(https://crbug.com/42270045): Examine all usages of "Length",
+// "Filter", and "F".
+inline constexpr char kLength[] = "Length";
+inline constexpr char kFilter[] = "Filter";
+inline constexpr char kDecodeParms[] = "DecodeParms";
+inline constexpr char kF[] = "F";
+inline constexpr char kDL[] = "DL";
 
 }  // namespace stream
 }  // namespace pdfium

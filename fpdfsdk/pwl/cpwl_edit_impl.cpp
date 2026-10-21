@@ -10,12 +10,16 @@
 #include <memory>
 #include <utility>
 
+#include "constants/ascii.h"
 #include "core/fpdfapi/font/cpdf_font.h"
 #include "core/fpdfapi/render/cpdf_renderoptions.h"
 #include "core/fpdfapi/render/cpdf_textrenderer.h"
+#include "core/fpdfdoc/cpvt_line.h"
 #include "core/fpdfdoc/cpvt_word.h"
 #include "core/fpdfdoc/ipvt_fontmap.h"
 #include "core/fxcrt/autorestorer.h"
+#include "core/fxcrt/check.h"
+#include "core/fxcrt/check_op.h"
 #include "core/fxcrt/fx_codepage.h"
 #include "core/fxge/cfx_fillrenderoptions.h"
 #include "core/fxge/cfx_graphstatedata.h"
@@ -24,28 +28,31 @@
 #include "fpdfsdk/pwl/cpwl_edit.h"
 #include "fpdfsdk/pwl/cpwl_scroll_bar.h"
 #include "fpdfsdk/pwl/ipwl_fillernotify.h"
-#include "third_party/base/check.h"
-#include "third_party/base/check_op.h"
 
 namespace {
 
-const int kEditUndoMaxItems = 10000;
+CFX_FloatRect GetWordRect(const CPVT_Word& word, const CPVT_Line& line) {
+  return CFX_FloatRect(word.location().x, line.ptLine.y + line.fLineDescent,
+                       word.location().x + word.width(),
+                       line.ptLine.y + line.fLineAscent);
+}
 
 void DrawTextString(CFX_RenderDevice* pDevice,
                     const CFX_PointF& pt,
-                    CPDF_Font* pFont,
+                    CPDF_Font* font,
                     float fFontSize,
                     const CFX_Matrix& mtUser2Device,
                     const ByteString& str,
                     FX_ARGB crTextFill) {
-  if (!pFont)
+  if (!font) {
     return;
+  }
 
   CFX_PointF pos = mtUser2Device.Transform(pt);
   CPDF_RenderOptions ro;
-  DCHECK(ro.GetOptions().bClearType);
+  CHECK(ro.GetOptions().bClearType);
   ro.SetColorMode(CPDF_RenderOptions::kNormal);
-  CPDF_TextRenderer::DrawTextString(pDevice, pos.x, pos.y, pFont, fFontSize,
+  CPDF_TextRenderer::DrawTextString(pDevice, pos.x, pos.y, font, fFontSize,
                                     mtUser2Device, str, crTextFill, ro);
 }
 
@@ -53,49 +60,53 @@ void DrawTextString(CFX_RenderDevice* pDevice,
 
 CPWL_EditImpl::Iterator::Iterator(CPWL_EditImpl* pEdit,
                                   CPVT_VariableText::Iterator* pVTIterator)
-    : m_pEdit(pEdit), m_pVTIterator(pVTIterator) {}
+    : edit_(pEdit), vt_iterator_(pVTIterator) {}
 
 CPWL_EditImpl::Iterator::~Iterator() = default;
 
 bool CPWL_EditImpl::Iterator::NextWord() {
-  return m_pVTIterator->NextWord();
+  return vt_iterator_->NextWord();
 }
 
 bool CPWL_EditImpl::Iterator::GetWord(CPVT_Word& word) const {
-  DCHECK(m_pEdit);
+  CHECK(edit_);
 
-  if (m_pVTIterator->GetWord(word)) {
-    word.ptWord = m_pEdit->VTToEdit(word.ptWord);
+  if (vt_iterator_->GetWord(word)) {
+    word.set_location(edit_->VTToEdit(word.location()));
     return true;
   }
   return false;
 }
 
 bool CPWL_EditImpl::Iterator::GetLine(CPVT_Line& line) const {
-  DCHECK(m_pEdit);
+  CHECK(edit_);
 
-  if (m_pVTIterator->GetLine(line)) {
-    line.ptLine = m_pEdit->VTToEdit(line.ptLine);
+  if (vt_iterator_->GetLine(line)) {
+    line.ptLine = edit_->VTToEdit(line.ptLine);
     return true;
   }
   return false;
 }
 
 void CPWL_EditImpl::Iterator::SetAt(int32_t nWordIndex) {
-  m_pVTIterator->SetAt(nWordIndex);
+  vt_iterator_->SetAt(nWordIndex);
 }
 
 void CPWL_EditImpl::Iterator::SetAt(const CPVT_WordPlace& place) {
-  m_pVTIterator->SetAt(place);
+  vt_iterator_->SetAt(place);
 }
 
 const CPVT_WordPlace& CPWL_EditImpl::Iterator::GetAt() const {
-  return m_pVTIterator->GetWordPlace();
+  return vt_iterator_->GetWordPlace();
+}
+
+float CPWL_EditImpl::Iterator::GetLineCaretX(const CPVT_Line& line) {
+  return vt_iterator_->GetLineCaretX(line);
 }
 
 class CPWL_EditImpl::Provider final : public CPVT_VariableText::Provider {
  public:
-  explicit Provider(IPVT_FontMap* pFontMap);
+  explicit Provider(IPVT_FontMap* font_map);
   ~Provider() override;
 
   // CPVT_VariableText::Provider:
@@ -105,23 +116,25 @@ class CPWL_EditImpl::Provider final : public CPVT_VariableText::Provider {
                            int32_t nFontIndex) override;
 };
 
-CPWL_EditImpl::Provider::Provider(IPVT_FontMap* pFontMap)
-    : CPVT_VariableText::Provider(pFontMap) {}
+CPWL_EditImpl::Provider::Provider(IPVT_FontMap* font_map)
+    : CPVT_VariableText::Provider(font_map) {}
 
 CPWL_EditImpl::Provider::~Provider() = default;
 
 int CPWL_EditImpl::Provider::GetCharWidth(int32_t nFontIndex, uint16_t word) {
   RetainPtr<CPDF_Font> pPDFFont = GetFontMap()->GetPDFFont(nFontIndex);
-  if (!pPDFFont)
+  if (!pPDFFont) {
     return 0;
+  }
 
   uint32_t charcode = pPDFFont->IsUnicodeCompatible()
                           ? pPDFFont->CharCodeFromUnicode(word)
                           : GetFontMap()->CharCodeFromUnicode(nFontIndex, word);
-  if (charcode == CPDF_Font::kInvalidCharCode)
+  if (charcode == CPDF_Font::kInvalidCharCode) {
     return 0;
+  }
 
-  return pPDFFont->GetCharWidthF(charcode);
+  return pPDFFont->GetCharWidth(charcode);
 }
 
 int32_t CPWL_EditImpl::Provider::GetWordFontIndex(uint16_t word,
@@ -135,39 +148,46 @@ CPWL_EditImpl::RefreshState::RefreshState() = default;
 CPWL_EditImpl::RefreshState::~RefreshState() = default;
 
 void CPWL_EditImpl::RefreshState::BeginRefresh() {
-  m_OldLineRects = std::move(m_NewLineRects);
-  m_NewLineRects.clear();
-  m_RefreshRects.clear();
+  old_line_rects_ = std::move(new_line_rects_);
+  new_line_rects_.clear();
+  refresh_rects_.clear();
 }
 
 void CPWL_EditImpl::RefreshState::Push(const CPVT_WordRange& linerange,
                                        const CFX_FloatRect& rect) {
-  m_NewLineRects.emplace_back(LineRect(linerange, rect));
+  new_line_rects_.emplace_back(linerange, rect);
 }
 
 void CPWL_EditImpl::RefreshState::NoAnalyse() {
-  for (const auto& lineRect : m_OldLineRects)
-    Add(lineRect.m_rcLine);
+  for (const auto& lineRect : old_line_rects_) {
+    Add(lineRect.line_rect_);
+  }
 
-  for (const auto& lineRect : m_NewLineRects)
-    Add(lineRect.m_rcLine);
+  for (const auto& lineRect : new_line_rects_) {
+    Add(lineRect.line_rect_);
+  }
 }
 
 std::vector<CFX_FloatRect>* CPWL_EditImpl::RefreshState::GetRefreshRects() {
-  return &m_RefreshRects;
+  return &refresh_rects_;
 }
 
 void CPWL_EditImpl::RefreshState::EndRefresh() {
-  m_RefreshRects.clear();
+  refresh_rects_.clear();
 }
 
 void CPWL_EditImpl::RefreshState::Add(const CFX_FloatRect& new_rect) {
   // Check for overlapped area.
-  for (const auto& rect : m_RefreshRects) {
-    if (rect.Contains(new_rect))
+  for (const auto& rect : refresh_rects_) {
+    if (rect.Contains(new_rect)) {
       return;
+    }
   }
-  m_RefreshRects.emplace_back(CFX_FloatRect(new_rect));
+  refresh_rects_.push_back(new_rect);
+}
+
+bool CPWL_EditImpl::UndoItemIface::IsSentinel() {
+  return false;
 }
 
 CPWL_EditImpl::UndoStack::UndoStack() = default;
@@ -175,62 +195,105 @@ CPWL_EditImpl::UndoStack::UndoStack() = default;
 CPWL_EditImpl::UndoStack::~UndoStack() = default;
 
 bool CPWL_EditImpl::UndoStack::CanUndo() const {
-  return m_nCurUndoPos > 0;
+  return cur_undo_pos_ > 0;
 }
 
 void CPWL_EditImpl::UndoStack::Undo() {
-  DCHECK(!m_bWorking);
-  m_bWorking = true;
-  int nUndoRemain = 1;
-  while (CanUndo() && nUndoRemain > 0) {
-    nUndoRemain += m_UndoItemStack[m_nCurUndoPos - 1]->Undo();
-    m_nCurUndoPos--;
-    nUndoRemain--;
+  CHECK(!working_);
+  working_ = true;
+  bool first_undo = true;
+  while (CanUndo()) {
+    --cur_undo_pos_;
+    std::unique_ptr<UndoItemIface>& item = undo_item_stack_[cur_undo_pos_];
+    item->Undo();
+
+    if (first_undo) {
+      first_undo = false;
+      if (!item->IsSentinel()) {
+        break;
+      }
+    } else {
+      if (item->IsSentinel()) {
+        break;
+      }
+    }
   }
-  DCHECK_EQ(nUndoRemain, 0);
-  DCHECK(m_bWorking);
-  m_bWorking = false;
+  CHECK(working_);
+  working_ = false;
 }
 
 bool CPWL_EditImpl::UndoStack::CanRedo() const {
-  return m_nCurUndoPos < m_UndoItemStack.size();
+  return cur_undo_pos_ < undo_item_stack_.size();
 }
 
 void CPWL_EditImpl::UndoStack::Redo() {
-  DCHECK(!m_bWorking);
-  m_bWorking = true;
-  int nRedoRemain = 1;
-  while (CanRedo() && nRedoRemain > 0) {
-    nRedoRemain += m_UndoItemStack[m_nCurUndoPos]->Redo();
-    m_nCurUndoPos++;
-    nRedoRemain--;
+  CHECK(!working_);
+  working_ = true;
+
+  bool first_undo = true;
+  while (CanRedo()) {
+    std::unique_ptr<UndoItemIface>& item = undo_item_stack_[cur_undo_pos_];
+    ++cur_undo_pos_;
+    item->Redo();
+    if (first_undo) {
+      first_undo = false;
+      if (!item->IsSentinel()) {
+        break;
+      }
+    } else {
+      if (item->IsSentinel()) {
+        break;
+      }
+    }
   }
-  DCHECK_EQ(nRedoRemain, 0);
-  DCHECK(m_bWorking);
-  m_bWorking = false;
+  CHECK(working_);
+  working_ = false;
+}
+
+void CPWL_EditImpl::UndoStack::SetMaxUndoItemsForTest(size_t items) {
+  CHECK_GE(items, kMinEditUndoMaxItems);
+  max_undo_items_ = items;
 }
 
 void CPWL_EditImpl::UndoStack::AddItem(std::unique_ptr<UndoItemIface> pItem) {
-  DCHECK(!m_bWorking);
-  DCHECK(pItem);
-  if (CanRedo())
+  CHECK(!working_);
+  CHECK(pItem);
+  if (CanRedo()) {
     RemoveTails();
+  }
 
-  if (m_UndoItemStack.size() >= kEditUndoMaxItems)
+  if (undo_item_stack_.size() >= max_undo_items_) {
     RemoveHeads();
+  }
 
-  m_UndoItemStack.push_back(std::move(pItem));
-  m_nCurUndoPos = m_UndoItemStack.size();
+  undo_item_stack_.push_back(std::move(pItem));
+  cur_undo_pos_ = undo_item_stack_.size();
 }
 
 void CPWL_EditImpl::UndoStack::RemoveHeads() {
-  DCHECK(m_UndoItemStack.size() > 1);
-  m_UndoItemStack.pop_front();
+  CHECK(!undo_item_stack_.empty());
+  if (!undo_item_stack_.front()->IsSentinel()) {
+    undo_item_stack_.pop_front();
+    return;
+  }
+  // Pop everything from the initial sentinel, until the next sentinel item. Or
+  // keep popping until the queue is empty.
+  undo_item_stack_.pop_front();
+  while (!undo_item_stack_.empty()) {
+    bool is_sentinel = undo_item_stack_.front()->IsSentinel();
+    undo_item_stack_.pop_front();
+    if (is_sentinel) {
+      break;
+    }
+  }
 }
 
 void CPWL_EditImpl::UndoStack::RemoveTails() {
-  while (CanRedo())
-    m_UndoItemStack.pop_back();
+  // Note: this covers the sentinel items in the queue automatically, since it
+  // always pops all redo items.
+  while (CanRedo()) {
+    undo_item_stack_.pop_back();
+  }
 }
 
 class CPWL_EditImpl::UndoInsertWord final
@@ -244,16 +307,16 @@ class CPWL_EditImpl::UndoInsertWord final
   ~UndoInsertWord() override;
 
   // UndoItemIface:
-  int Redo() override;
-  int Undo() override;
+  void Redo() override;
+  void Undo() override;
 
  private:
-  UnownedPtr<CPWL_EditImpl> m_pEdit;
+  UnownedPtr<CPWL_EditImpl> edit_;
 
-  CPVT_WordPlace m_wpOld;
-  CPVT_WordPlace m_wpNew;
-  uint16_t m_Word;
-  FX_Charset m_nCharset;
+  CPVT_WordPlace wp_old_;
+  CPVT_WordPlace wp_new_;
+  uint16_t word_;
+  FX_Charset charset_;
 };
 
 CPWL_EditImpl::UndoInsertWord::UndoInsertWord(CPWL_EditImpl* pEdit,
@@ -261,28 +324,26 @@ CPWL_EditImpl::UndoInsertWord::UndoInsertWord(CPWL_EditImpl* pEdit,
                                               const CPVT_WordPlace& wpNewPlace,
                                               uint16_t word,
                                               FX_Charset charset)
-    : m_pEdit(pEdit),
-      m_wpOld(wpOldPlace),
-      m_wpNew(wpNewPlace),
-      m_Word(word),
-      m_nCharset(charset) {
-  DCHECK(m_pEdit);
+    : edit_(pEdit),
+      wp_old_(wpOldPlace),
+      wp_new_(wpNewPlace),
+      word_(word),
+      charset_(charset) {
+  CHECK(edit_);
 }
 
 CPWL_EditImpl::UndoInsertWord::~UndoInsertWord() = default;
 
-int CPWL_EditImpl::UndoInsertWord::Redo() {
-  m_pEdit->SelectNone();
-  m_pEdit->SetCaret(m_wpOld);
-  m_pEdit->InsertWord(m_Word, m_nCharset, false);
-  return 0;
+void CPWL_EditImpl::UndoInsertWord::Redo() {
+  edit_->SelectNone();
+  edit_->SetCaret(wp_old_);
+  edit_->InsertWord(word_, charset_, false);
 }
 
-int CPWL_EditImpl::UndoInsertWord::Undo() {
-  m_pEdit->SelectNone();
-  m_pEdit->SetCaret(m_wpNew);
-  m_pEdit->Backspace(false);
-  return 0;
+void CPWL_EditImpl::UndoInsertWord::Undo() {
+  edit_->SelectNone();
+  edit_->SetCaret(wp_new_);
+  edit_->Backspace(false);
 }
 
 class CPWL_EditImpl::UndoInsertReturn final
@@ -294,81 +355,52 @@ class CPWL_EditImpl::UndoInsertReturn final
   ~UndoInsertReturn() override;
 
   // UndoItemIface:
-  int Redo() override;
-  int Undo() override;
+  void Redo() override;
+  void Undo() override;
 
  private:
-  UnownedPtr<CPWL_EditImpl> m_pEdit;
+  UnownedPtr<CPWL_EditImpl> edit_;
 
-  CPVT_WordPlace m_wpOld;
-  CPVT_WordPlace m_wpNew;
+  CPVT_WordPlace wp_old_;
+  CPVT_WordPlace wp_new_;
 };
 
 CPWL_EditImpl::UndoInsertReturn::UndoInsertReturn(
     CPWL_EditImpl* pEdit,
     const CPVT_WordPlace& wpOldPlace,
     const CPVT_WordPlace& wpNewPlace)
-    : m_pEdit(pEdit), m_wpOld(wpOldPlace), m_wpNew(wpNewPlace) {
-  DCHECK(m_pEdit);
+    : edit_(pEdit), wp_old_(wpOldPlace), wp_new_(wpNewPlace) {
+  CHECK(edit_);
 }
 
 CPWL_EditImpl::UndoInsertReturn::~UndoInsertReturn() = default;
 
-int CPWL_EditImpl::UndoInsertReturn::Redo() {
-  m_pEdit->SelectNone();
-  m_pEdit->SetCaret(m_wpOld);
-  m_pEdit->InsertReturn(false);
-  return 0;
+void CPWL_EditImpl::UndoInsertReturn::Redo() {
+  edit_->SelectNone();
+  edit_->SetCaret(wp_old_);
+  edit_->InsertReturn(false);
 }
 
-int CPWL_EditImpl::UndoInsertReturn::Undo() {
-  m_pEdit->SelectNone();
-  m_pEdit->SetCaret(m_wpNew);
-  m_pEdit->Backspace(false);
-  return 0;
+void CPWL_EditImpl::UndoInsertReturn::Undo() {
+  edit_->SelectNone();
+  edit_->SetCaret(wp_new_);
+  edit_->Backspace(false);
 }
 
 class CPWL_EditImpl::UndoReplaceSelection final
     : public CPWL_EditImpl::UndoItemIface {
  public:
-  UndoReplaceSelection(CPWL_EditImpl* pEdit, bool bIsEnd);
-  ~UndoReplaceSelection() override;
+  UndoReplaceSelection() = default;
+  ~UndoReplaceSelection() override = default;
 
   // UndoItemIface:
-  int Redo() override;
-  int Undo() override;
+  void Redo() override {}
+  void Undo() override {}
+  bool IsSentinel() override { return true; }
 
  private:
-  bool IsEnd() const { return m_bEnd; }
-
-  UnownedPtr<CPWL_EditImpl> m_pEdit;
-  const bool m_bEnd;  // indicate whether this is the end of replace action
+  UnownedPtr<CPWL_EditImpl> edit_;
 };
-
-CPWL_EditImpl::UndoReplaceSelection::UndoReplaceSelection(CPWL_EditImpl* pEdit,
-                                                          bool bIsEnd)
-    : m_pEdit(pEdit), m_bEnd(bIsEnd) {
-  DCHECK(m_pEdit);
-}
-
-CPWL_EditImpl::UndoReplaceSelection::~UndoReplaceSelection() = default;
-
-int CPWL_EditImpl::UndoReplaceSelection::Redo() {
-  m_pEdit->SelectNone();
-  if (IsEnd())
-    return 0;
-  // Redo ClearSelection, InsertText and ReplaceSelection's end marker
-  return 3;
-}
-
-int CPWL_EditImpl::UndoReplaceSelection::Undo() {
-  m_pEdit->SelectNone();
-  if (!IsEnd())
-    return 0;
-  // Undo InsertText, ClearSelection and ReplaceSelection's beginning
-  // marker
-  return 3;
-}
 
 class CPWL_EditImpl::UndoBackspace final : public CPWL_EditImpl::UndoItemIface {
  public:
@@ -380,16 +412,16 @@ class CPWL_EditImpl::UndoBackspace final : public CPWL_EditImpl::UndoItemIface {
   ~UndoBackspace() override;
 
   // UndoItemIface:
-  int Redo() override;
-  int Undo() override;
+  void Redo() override;
+  void Undo() override;
 
  private:
-  UnownedPtr<CPWL_EditImpl> m_pEdit;
+  UnownedPtr<CPWL_EditImpl> edit_;
 
-  CPVT_WordPlace m_wpOld;
-  CPVT_WordPlace m_wpNew;
-  uint16_t m_Word;
-  FX_Charset m_nCharset;
+  CPVT_WordPlace wp_old_;
+  CPVT_WordPlace wp_new_;
+  uint16_t word_;
+  FX_Charset charset_;
 };
 
 CPWL_EditImpl::UndoBackspace::UndoBackspace(CPWL_EditImpl* pEdit,
@@ -397,31 +429,30 @@ CPWL_EditImpl::UndoBackspace::UndoBackspace(CPWL_EditImpl* pEdit,
                                             const CPVT_WordPlace& wpNewPlace,
                                             uint16_t word,
                                             FX_Charset charset)
-    : m_pEdit(pEdit),
-      m_wpOld(wpOldPlace),
-      m_wpNew(wpNewPlace),
-      m_Word(word),
-      m_nCharset(charset) {
-  DCHECK(m_pEdit);
+    : edit_(pEdit),
+      wp_old_(wpOldPlace),
+      wp_new_(wpNewPlace),
+      word_(word),
+      charset_(charset) {
+  CHECK(edit_);
 }
 
 CPWL_EditImpl::UndoBackspace::~UndoBackspace() = default;
 
-int CPWL_EditImpl::UndoBackspace::Redo() {
-  m_pEdit->SelectNone();
-  m_pEdit->SetCaret(m_wpOld);
-  m_pEdit->Backspace(false);
-  return 0;
+void CPWL_EditImpl::UndoBackspace::Redo() {
+  edit_->SelectNone();
+  edit_->SetCaret(wp_old_);
+  edit_->Backspace(false);
 }
 
-int CPWL_EditImpl::UndoBackspace::Undo() {
-  m_pEdit->SelectNone();
-  m_pEdit->SetCaret(m_wpNew);
-  if (m_wpNew.nSecIndex != m_wpOld.nSecIndex)
-    m_pEdit->InsertReturn(false);
-  else
-    m_pEdit->InsertWord(m_Word, m_nCharset, false);
-  return 0;
+void CPWL_EditImpl::UndoBackspace::Undo() {
+  edit_->SelectNone();
+  edit_->SetCaret(wp_new_);
+  if (wp_new_.nSecIndex != wp_old_.nSecIndex) {
+    edit_->InsertReturn(false);
+  } else {
+    edit_->InsertWord(word_, charset_, false);
+  }
 }
 
 class CPWL_EditImpl::UndoDelete final : public CPWL_EditImpl::UndoItemIface {
@@ -435,17 +466,17 @@ class CPWL_EditImpl::UndoDelete final : public CPWL_EditImpl::UndoItemIface {
   ~UndoDelete() override;
 
   // UndoItemIface:
-  int Redo() override;
-  int Undo() override;
+  void Redo() override;
+  void Undo() override;
 
  private:
-  UnownedPtr<CPWL_EditImpl> m_pEdit;
+  UnownedPtr<CPWL_EditImpl> edit_;
 
-  CPVT_WordPlace m_wpOld;
-  CPVT_WordPlace m_wpNew;
-  uint16_t m_Word;
-  FX_Charset m_nCharset;
-  bool m_bSecEnd;
+  CPVT_WordPlace wp_old_;
+  CPVT_WordPlace wp_new_;
+  uint16_t word_;
+  FX_Charset charset_;
+  bool sec_end_;
 };
 
 CPWL_EditImpl::UndoDelete::UndoDelete(CPWL_EditImpl* pEdit,
@@ -454,32 +485,31 @@ CPWL_EditImpl::UndoDelete::UndoDelete(CPWL_EditImpl* pEdit,
                                       uint16_t word,
                                       FX_Charset charset,
                                       bool bSecEnd)
-    : m_pEdit(pEdit),
-      m_wpOld(wpOldPlace),
-      m_wpNew(wpNewPlace),
-      m_Word(word),
-      m_nCharset(charset),
-      m_bSecEnd(bSecEnd) {
-  DCHECK(m_pEdit);
+    : edit_(pEdit),
+      wp_old_(wpOldPlace),
+      wp_new_(wpNewPlace),
+      word_(word),
+      charset_(charset),
+      sec_end_(bSecEnd) {
+  CHECK(edit_);
 }
 
 CPWL_EditImpl::UndoDelete::~UndoDelete() = default;
 
-int CPWL_EditImpl::UndoDelete::Redo() {
-  m_pEdit->SelectNone();
-  m_pEdit->SetCaret(m_wpOld);
-  m_pEdit->Delete(false);
-  return 0;
+void CPWL_EditImpl::UndoDelete::Redo() {
+  edit_->SelectNone();
+  edit_->SetCaret(wp_old_);
+  edit_->Delete(false);
 }
 
-int CPWL_EditImpl::UndoDelete::Undo() {
-  m_pEdit->SelectNone();
-  m_pEdit->SetCaret(m_wpNew);
-  if (m_bSecEnd)
-    m_pEdit->InsertReturn(false);
-  else
-    m_pEdit->InsertWord(m_Word, m_nCharset, false);
-  return 0;
+void CPWL_EditImpl::UndoDelete::Undo() {
+  edit_->SelectNone();
+  edit_->SetCaret(wp_new_);
+  if (sec_end_) {
+    edit_->InsertReturn(false);
+  } else {
+    edit_->InsertWord(word_, charset_, false);
+  }
 }
 
 class CPWL_EditImpl::UndoClear final : public CPWL_EditImpl::UndoItemIface {
@@ -490,38 +520,36 @@ class CPWL_EditImpl::UndoClear final : public CPWL_EditImpl::UndoItemIface {
   ~UndoClear() override;
 
   // UndoItemIface:
-  int Redo() override;
-  int Undo() override;
+  void Redo() override;
+  void Undo() override;
 
  private:
-  UnownedPtr<CPWL_EditImpl> m_pEdit;
+  UnownedPtr<CPWL_EditImpl> edit_;
 
-  CPVT_WordRange m_wrSel;
-  WideString m_swText;
+  CPVT_WordRange wr_sel_;
+  WideString sw_text_;
 };
 
 CPWL_EditImpl::UndoClear::UndoClear(CPWL_EditImpl* pEdit,
                                     const CPVT_WordRange& wrSel,
                                     const WideString& swText)
-    : m_pEdit(pEdit), m_wrSel(wrSel), m_swText(swText) {
-  DCHECK(m_pEdit);
+    : edit_(pEdit), wr_sel_(wrSel), sw_text_(swText) {
+  CHECK(edit_);
 }
 
 CPWL_EditImpl::UndoClear::~UndoClear() = default;
 
-int CPWL_EditImpl::UndoClear::Redo() {
-  m_pEdit->SelectNone();
-  m_pEdit->SetSelection(m_wrSel.BeginPos, m_wrSel.EndPos);
-  m_pEdit->Clear(false);
-  return 0;
+void CPWL_EditImpl::UndoClear::Redo() {
+  edit_->SelectNone();
+  edit_->SetSelection(wr_sel_.BeginPos, wr_sel_.EndPos);
+  edit_->Clear(false);
 }
 
-int CPWL_EditImpl::UndoClear::Undo() {
-  m_pEdit->SelectNone();
-  m_pEdit->SetCaret(m_wrSel.BeginPos);
-  m_pEdit->InsertText(m_swText, FX_Charset::kDefault, false);
-  m_pEdit->SetSelection(m_wrSel.BeginPos, m_wrSel.EndPos);
-  return 0;
+void CPWL_EditImpl::UndoClear::Undo() {
+  edit_->SelectNone();
+  edit_->SetCaret(wr_sel_.BeginPos);
+  edit_->InsertText(sw_text_, FX_Charset::kDefault, false);
+  edit_->SetSelection(wr_sel_.BeginPos, wr_sel_.EndPos);
 }
 
 class CPWL_EditImpl::UndoInsertText final
@@ -535,16 +563,16 @@ class CPWL_EditImpl::UndoInsertText final
   ~UndoInsertText() override;
 
   // UndoItemIface:
-  int Redo() override;
-  int Undo() override;
+  void Redo() override;
+  void Undo() override;
 
  private:
-  UnownedPtr<CPWL_EditImpl> m_pEdit;
+  UnownedPtr<CPWL_EditImpl> edit_;
 
-  CPVT_WordPlace m_wpOld;
-  CPVT_WordPlace m_wpNew;
-  WideString m_swText;
-  FX_Charset m_nCharset;
+  CPVT_WordPlace wp_old_;
+  CPVT_WordPlace wp_new_;
+  WideString sw_text_;
+  FX_Charset charset_;
 };
 
 CPWL_EditImpl::UndoInsertText::UndoInsertText(CPWL_EditImpl* pEdit,
@@ -552,28 +580,26 @@ CPWL_EditImpl::UndoInsertText::UndoInsertText(CPWL_EditImpl* pEdit,
                                               const CPVT_WordPlace& wpNewPlace,
                                               const WideString& swText,
                                               FX_Charset charset)
-    : m_pEdit(pEdit),
-      m_wpOld(wpOldPlace),
-      m_wpNew(wpNewPlace),
-      m_swText(swText),
-      m_nCharset(charset) {
-  DCHECK(m_pEdit);
+    : edit_(pEdit),
+      wp_old_(wpOldPlace),
+      wp_new_(wpNewPlace),
+      sw_text_(swText),
+      charset_(charset) {
+  CHECK(edit_);
 }
 
 CPWL_EditImpl::UndoInsertText::~UndoInsertText() = default;
 
-int CPWL_EditImpl::UndoInsertText::Redo() {
-  m_pEdit->SelectNone();
-  m_pEdit->SetCaret(m_wpOld);
-  m_pEdit->InsertText(m_swText, m_nCharset, false);
-  return 0;
+void CPWL_EditImpl::UndoInsertText::Redo() {
+  edit_->SelectNone();
+  edit_->SetCaret(wp_old_);
+  edit_->InsertText(sw_text_, charset_, false);
 }
 
-int CPWL_EditImpl::UndoInsertText::Undo() {
-  m_pEdit->SelectNone();
-  m_pEdit->SetSelection(m_wpOld, m_wpNew);
-  m_pEdit->Clear(false);
-  return 0;
+void CPWL_EditImpl::UndoInsertText::Undo() {
+  edit_->SelectNone();
+  edit_->SetSelection(wp_old_, wp_new_);
+  edit_->Clear(false);
 }
 
 void CPWL_EditImpl::DrawEdit(CFX_RenderDevice* pDevice,
@@ -597,25 +623,29 @@ void CPWL_EditImpl::DrawEdit(CFX_RenderDevice* pDevice,
   int32_t nFontIndex = -1;
   CFX_PointF ptBT;
   CFX_RenderDevice::StateRestorer restorer(pDevice);
-  if (!rcClip.IsEmpty())
+  if (!rcClip.IsEmpty()) {
     pDevice->SetClip_Rect(mtUser2Device.TransformRect(rcClip).ToFxRect());
+  }
 
   Iterator* pIterator = GetIterator();
-  IPVT_FontMap* pFontMap = GetFontMap();
-  if (!pFontMap)
+  IPVT_FontMap* font_map = GetFontMap();
+  if (!font_map) {
     return;
+  }
 
-  if (pRange)
+  if (pRange) {
     pIterator->SetAt(pRange->BeginPos);
-  else
+  } else {
     pIterator->SetAt(0);
+  }
 
   ByteString sTextBuf;
   CPVT_WordPlace oldplace;
   while (pIterator->NextWord()) {
     CPVT_WordPlace place = pIterator->GetAt();
-    if (pRange && place > pRange->EndPos)
+    if (pRange && place > pRange->EndPos) {
       break;
+    }
 
     if (!wrSelect.IsEmpty()) {
       bSelect = place > wrSelect.BeginPos && place <= wrSelect.EndPos;
@@ -630,148 +660,162 @@ void CPWL_EditImpl::DrawEdit(CFX_RenderDevice* pDevice,
       if (bSelect) {
         CPVT_Line line;
         pIterator->GetLine(line);
+        CFX_FloatRect word_rect = GetWordRect(word, line);
         if (pFillerNotify->IsSelectionImplemented()) {
-          CFX_FloatRect rc(word.ptWord.x, line.ptLine.y + line.fLineDescent,
-                           word.ptWord.x + word.fWidth,
-                           line.ptLine.y + line.fLineAscent);
-          rc.Intersect(rcClip);
-          pFillerNotify->OutputSelectedRect(pSystemData, rc);
+          word_rect.Intersect(rcClip);
+          pFillerNotify->OutputSelectedRect(pSystemData, word_rect);
         } else {
           CFX_Path pathSelBK;
-          pathSelBK.AppendRect(word.ptWord.x, line.ptLine.y + line.fLineDescent,
-                               word.ptWord.x + word.fWidth,
-                               line.ptLine.y + line.fLineAscent);
+          pathSelBK.AppendRect(word_rect.left, word_rect.bottom,
+                               word_rect.right, word_rect.top);
 
           pDevice->DrawPath(pathSelBK, &mtUser2Device, nullptr, crSelBK, 0,
                             CFX_FillRenderOptions::WindingOptions());
         }
       }
-      if (bContinuous) {
-        if (place.LineCmp(oldplace) != 0 || word.nFontIndex != nFontIndex ||
-            crOldFill != crCurFill) {
+      int32_t font_index = word.font_index();
+      if (bContinuous && !word.is_rtl()) {
+        if (place.LineCmp(oldplace) != 0 || font_index != nFontIndex ||
+            crOldFill != crCurFill || sTextBuf.IsEmpty()) {
           if (!sTextBuf.IsEmpty()) {
-            DrawTextString(pDevice,
-                           CFX_PointF(ptBT.x + ptOffset.x, ptBT.y + ptOffset.y),
-                           pFontMap->GetPDFFont(nFontIndex).Get(), fFontSize,
+            DrawTextString(pDevice, ptBT + ptOffset,
+                           font_map->GetPDFFont(nFontIndex).Get(), fFontSize,
                            mtUser2Device, sTextBuf, crOldFill);
             sTextBuf.clear();
           }
-          nFontIndex = word.nFontIndex;
-          ptBT = word.ptWord;
+          nFontIndex = font_index;
+          ptBT = word.location();
           crOldFill = crCurFill;
         }
-        sTextBuf += GetPDFWordString(word.nFontIndex, word.Word, SubWord);
+        sTextBuf += GetPDFWordString(font_index, word.word(), SubWord);
       } else {
+        if (!sTextBuf.IsEmpty()) {
+          DrawTextString(pDevice, ptBT + ptOffset,
+                         font_map->GetPDFFont(nFontIndex).Get(), fFontSize,
+                         mtUser2Device, sTextBuf, crOldFill);
+          sTextBuf.clear();
+        }
         DrawTextString(
-            pDevice,
-            CFX_PointF(word.ptWord.x + ptOffset.x, word.ptWord.y + ptOffset.y),
-            pFontMap->GetPDFFont(word.nFontIndex).Get(), fFontSize,
-            mtUser2Device,
-            GetPDFWordString(word.nFontIndex, word.Word, SubWord), crCurFill);
+            pDevice, word.location() + ptOffset,
+            font_map->GetPDFFont(font_index).Get(), fFontSize, mtUser2Device,
+            GetPDFWordString(font_index, word.word(), SubWord), crCurFill);
       }
       oldplace = place;
     }
   }
   if (!sTextBuf.IsEmpty()) {
-    DrawTextString(pDevice,
-                   CFX_PointF(ptBT.x + ptOffset.x, ptBT.y + ptOffset.y),
-                   pFontMap->GetPDFFont(nFontIndex).Get(), fFontSize,
+    DrawTextString(pDevice, ptBT + ptOffset,
+                   font_map->GetPDFFont(nFontIndex).Get(), fFontSize,
                    mtUser2Device, sTextBuf, crOldFill);
   }
 }
 
 CPWL_EditImpl::CPWL_EditImpl()
-    : m_pVT(std::make_unique<CPVT_VariableText>(nullptr)) {}
+    : vt_(std::make_unique<CPVT_VariableText>(nullptr)) {}
 
 CPWL_EditImpl::~CPWL_EditImpl() = default;
 
 void CPWL_EditImpl::Initialize() {
-  m_pVT->Initialize();
-  SetCaret(m_pVT->GetBeginWordPlace());
+  vt_->Initialize();
+  SetCaret(vt_->GetBeginWordPlace());
   SetCaretOrigin();
 }
 
-void CPWL_EditImpl::SetFontMap(IPVT_FontMap* pFontMap) {
-  m_pVTProvider = std::make_unique<Provider>(pFontMap);
-  m_pVT->SetProvider(m_pVTProvider.get());
+void CPWL_EditImpl::SetFontMap(IPVT_FontMap* font_map) {
+  vt_provider_ = std::make_unique<Provider>(font_map);
+  vt_->SetProvider(vt_provider_.get());
 }
 
 void CPWL_EditImpl::SetNotify(CPWL_Edit* pNotify) {
-  m_pNotify = pNotify;
+  notify_ = pNotify;
 }
 
 CPWL_EditImpl::Iterator* CPWL_EditImpl::GetIterator() {
-  if (!m_pIterator)
-    m_pIterator = std::make_unique<Iterator>(this, m_pVT->GetIterator());
-  return m_pIterator.get();
+  if (!iterator_) {
+    iterator_ = std::make_unique<Iterator>(this, vt_->GetIterator());
+  }
+  return iterator_.get();
 }
 
 IPVT_FontMap* CPWL_EditImpl::GetFontMap() {
-  return m_pVTProvider ? m_pVTProvider->GetFontMap() : nullptr;
+  return vt_provider_ ? vt_provider_->GetFontMap() : nullptr;
 }
 
 void CPWL_EditImpl::SetPlateRect(const CFX_FloatRect& rect) {
-  m_pVT->SetPlateRect(rect);
-  m_ptScrollPos = CFX_PointF(rect.left, rect.top);
+  vt_->SetPlateRect(rect);
+  scroll_pos_point_ = CFX_PointF(rect.left, rect.top);
 }
 
 void CPWL_EditImpl::SetAlignmentH(int32_t nFormat) {
-  m_pVT->SetAlignment(nFormat);
+  vt_->SetAlignment(CPVT_VariableText::ToAlignment(nFormat));
 }
 
 void CPWL_EditImpl::SetAlignmentV(int32_t nFormat) {
-  m_nAlignment = nFormat;
+  alignment_ = nFormat;
+}
+
+void CPWL_EditImpl::SetTextDirection(
+    CFX_BidiResolver::ParagraphDirection direction) {
+  if (vt_->GetTextDirection() == direction) {
+    return;
+  }
+  vt_->SetTextDirection(direction);
+  Paint();
+}
+
+CFX_BidiResolver::ParagraphDirection CPWL_EditImpl::GetTextDirection() const {
+  return vt_->GetTextDirection();
 }
 
 void CPWL_EditImpl::SetPasswordChar(uint16_t wSubWord) {
-  m_pVT->SetPasswordChar(wSubWord);
+  vt_->SetPasswordChar(wSubWord);
 }
 
 void CPWL_EditImpl::SetLimitChar(int32_t nLimitChar) {
-  m_pVT->SetLimitChar(nLimitChar);
+  vt_->SetLimitChar(nLimitChar);
 }
 
 void CPWL_EditImpl::SetCharArray(int32_t nCharArray) {
-  m_pVT->SetCharArray(nCharArray);
+  vt_->SetCharArray(nCharArray);
 }
 
 void CPWL_EditImpl::SetMultiLine(bool bMultiLine) {
-  m_pVT->SetMultiLine(bMultiLine);
+  vt_->SetMultiLine(bMultiLine);
 }
 
 void CPWL_EditImpl::SetAutoReturn(bool bAuto) {
-  m_pVT->SetAutoReturn(bAuto);
+  vt_->SetAutoReturn(bAuto);
 }
 
 void CPWL_EditImpl::SetAutoFontSize(bool bAuto) {
-  m_pVT->SetAutoFontSize(bAuto);
+  vt_->SetAutoFontSize(bAuto);
 }
 
 void CPWL_EditImpl::SetFontSize(float fFontSize) {
-  m_pVT->SetFontSize(fFontSize);
+  vt_->SetFontSize(fFontSize);
 }
 
 void CPWL_EditImpl::SetAutoScroll(bool bAuto) {
-  m_bEnableScroll = bAuto;
+  enable_scroll_ = bAuto;
 }
 
 void CPWL_EditImpl::SetTextOverflow(bool bAllowed) {
-  m_bEnableOverflow = bAllowed;
+  enable_overflow_ = bAllowed;
 }
 
 void CPWL_EditImpl::SetSelection(int32_t nStartChar, int32_t nEndChar) {
-  if (m_pVT->IsValid()) {
+  if (vt_->IsValid()) {
     if (nStartChar == 0 && nEndChar < 0) {
       SelectAll();
     } else if (nStartChar < 0) {
       SelectNone();
     } else {
       if (nStartChar < nEndChar) {
-        SetSelection(m_pVT->WordIndexToWordPlace(nStartChar),
-                     m_pVT->WordIndexToWordPlace(nEndChar));
+        SetSelection(vt_->WordIndexToWordPlace(nStartChar),
+                     vt_->WordIndexToWordPlace(nEndChar));
       } else {
-        SetSelection(m_pVT->WordIndexToWordPlace(nEndChar),
-                     m_pVT->WordIndexToWordPlace(nStartChar));
+        SetSelection(vt_->WordIndexToWordPlace(nEndChar),
+                     vt_->WordIndexToWordPlace(nStartChar));
       }
     }
   }
@@ -779,61 +823,68 @@ void CPWL_EditImpl::SetSelection(int32_t nStartChar, int32_t nEndChar) {
 
 void CPWL_EditImpl::SetSelection(const CPVT_WordPlace& begin,
                                  const CPVT_WordPlace& end) {
-  if (!m_pVT->IsValid())
+  if (!vt_->IsValid()) {
     return;
+  }
 
   SelectNone();
-  m_SelState.Set(begin, end);
-  SetCaret(m_SelState.EndPos);
+  sel_state_.Set(begin, end);
+  SetCaret(sel_state_.EndPos);
   ScrollToCaret();
-  if (!m_SelState.IsEmpty())
+  if (!sel_state_.IsEmpty()) {
     Refresh();
+  }
   SetCaretInfo();
 }
 
 std::pair<int32_t, int32_t> CPWL_EditImpl::GetSelection() const {
-  if (!m_pVT->IsValid())
+  if (!vt_->IsValid()) {
     return std::make_pair(-1, -1);
+  }
 
-  if (m_SelState.IsEmpty()) {
-    return std::make_pair(m_pVT->WordPlaceToWordIndex(m_wpCaret),
-                          m_pVT->WordPlaceToWordIndex(m_wpCaret));
+  if (sel_state_.IsEmpty()) {
+    return std::make_pair(vt_->WordPlaceToWordIndex(wp_caret_),
+                          vt_->WordPlaceToWordIndex(wp_caret_));
   }
-  if (m_SelState.BeginPos < m_SelState.EndPos) {
-    return std::make_pair(m_pVT->WordPlaceToWordIndex(m_SelState.BeginPos),
-                          m_pVT->WordPlaceToWordIndex(m_SelState.EndPos));
+  if (sel_state_.BeginPos < sel_state_.EndPos) {
+    return std::make_pair(vt_->WordPlaceToWordIndex(sel_state_.BeginPos),
+                          vt_->WordPlaceToWordIndex(sel_state_.EndPos));
   }
-  return std::make_pair(m_pVT->WordPlaceToWordIndex(m_SelState.EndPos),
-                        m_pVT->WordPlaceToWordIndex(m_SelState.BeginPos));
+  return std::make_pair(vt_->WordPlaceToWordIndex(sel_state_.EndPos),
+                        vt_->WordPlaceToWordIndex(sel_state_.BeginPos));
 }
 
 int32_t CPWL_EditImpl::GetCaret() const {
-  if (m_pVT->IsValid())
-    return m_pVT->WordPlaceToWordIndex(m_wpCaret);
+  if (vt_->IsValid()) {
+    return vt_->WordPlaceToWordIndex(wp_caret_);
+  }
 
   return -1;
 }
 
 CPVT_WordPlace CPWL_EditImpl::GetCaretWordPlace() const {
-  return m_wpCaret;
+  return wp_caret_;
 }
 
 WideString CPWL_EditImpl::GetText() const {
   WideString swRet;
-  if (!m_pVT->IsValid())
+  if (!vt_->IsValid()) {
     return swRet;
+  }
 
-  CPVT_VariableText::Iterator* pIterator = m_pVT->GetIterator();
+  CPVT_VariableText::Iterator* pIterator = vt_->GetIterator();
   pIterator->SetAt(0);
 
   CPVT_Word wordinfo;
   CPVT_WordPlace oldplace = pIterator->GetWordPlace();
   while (pIterator->NextWord()) {
     CPVT_WordPlace place = pIterator->GetWordPlace();
-    if (pIterator->GetWord(wordinfo))
-      swRet += wordinfo.Word;
-    if (oldplace.nSecIndex != place.nSecIndex)
+    if (pIterator->GetWord(wordinfo)) {
+      swRet += wordinfo.word();
+    }
+    if (oldplace.nSecIndex != place.nSecIndex) {
       swRet += L"\r\n";
+    }
     oldplace = place;
   }
   return swRet;
@@ -841,47 +892,52 @@ WideString CPWL_EditImpl::GetText() const {
 
 WideString CPWL_EditImpl::GetRangeText(const CPVT_WordRange& range) const {
   WideString swRet;
-  if (!m_pVT->IsValid())
+  if (!vt_->IsValid()) {
     return swRet;
+  }
 
-  CPVT_VariableText::Iterator* pIterator = m_pVT->GetIterator();
+  CPVT_VariableText::Iterator* pIterator = vt_->GetIterator();
   CPVT_WordRange wrTemp = range;
-  m_pVT->UpdateWordPlace(wrTemp.BeginPos);
-  m_pVT->UpdateWordPlace(wrTemp.EndPos);
+  vt_->UpdateWordPlace(wrTemp.BeginPos);
+  vt_->UpdateWordPlace(wrTemp.EndPos);
   pIterator->SetAt(wrTemp.BeginPos);
 
   CPVT_Word wordinfo;
   CPVT_WordPlace oldplace = wrTemp.BeginPos;
   while (pIterator->NextWord()) {
     CPVT_WordPlace place = pIterator->GetWordPlace();
-    if (place > wrTemp.EndPos)
+    if (place > wrTemp.EndPos) {
       break;
-    if (pIterator->GetWord(wordinfo))
-      swRet += wordinfo.Word;
-    if (oldplace.nSecIndex != place.nSecIndex)
+    }
+    if (pIterator->GetWord(wordinfo)) {
+      swRet += wordinfo.word();
+    }
+    if (oldplace.nSecIndex != place.nSecIndex) {
       swRet += L"\r\n";
+    }
     oldplace = place;
   }
   return swRet;
 }
 
 WideString CPWL_EditImpl::GetSelectedText() const {
-  return GetRangeText(m_SelState.ConvertToWordRange());
+  return GetRangeText(sel_state_.ConvertToWordRange());
 }
 
 int32_t CPWL_EditImpl::GetTotalLines() const {
   int32_t nLines = 1;
 
-  CPVT_VariableText::Iterator* pIterator = m_pVT->GetIterator();
+  CPVT_VariableText::Iterator* pIterator = vt_->GetIterator();
   pIterator->SetAt(0);
-  while (pIterator->NextLine())
+  while (pIterator->NextLine()) {
     ++nLines;
+  }
 
   return nLines;
 }
 
 CPVT_WordRange CPWL_EditImpl::GetSelectWordRange() const {
-  return m_SelState.ConvertToWordRange();
+  return sel_state_.ConvertToWordRange();
 }
 
 void CPWL_EditImpl::SetText(const WideString& sText) {
@@ -893,12 +949,12 @@ bool CPWL_EditImpl::InsertWord(uint16_t word, FX_Charset charset) {
   return InsertWord(word, charset, true);
 }
 
-bool CPWL_EditImpl::InsertReturn() {
-  return InsertReturn(true);
+void CPWL_EditImpl::InsertReturn() {
+  InsertReturn(true);
 }
 
-bool CPWL_EditImpl::Backspace() {
-  return Backspace(true);
+void CPWL_EditImpl::Backspace() {
+  Backspace(true);
 }
 
 bool CPWL_EditImpl::Delete() {
@@ -909,43 +965,45 @@ bool CPWL_EditImpl::ClearSelection() {
   return Clear(true);
 }
 
-bool CPWL_EditImpl::InsertText(const WideString& sText, FX_Charset charset) {
-  return InsertText(sText, charset, true);
+void CPWL_EditImpl::InsertText(const WideString& sText, FX_Charset charset) {
+  InsertText(sText, charset, true);
 }
 
 float CPWL_EditImpl::GetFontSize() const {
-  return m_pVT->GetFontSize();
+  return vt_->GetFontSize();
 }
 
 uint16_t CPWL_EditImpl::GetPasswordChar() const {
-  return m_pVT->GetPasswordChar();
+  return vt_->GetPasswordChar();
 }
 
 int32_t CPWL_EditImpl::GetCharArray() const {
-  return m_pVT->GetCharArray();
+  return vt_->GetCharArray();
 }
 
 CFX_FloatRect CPWL_EditImpl::GetContentRect() const {
-  return VTToEdit(m_pVT->GetContentRect());
+  return VTToEdit(vt_->GetContentRect());
 }
 
 CPVT_WordRange CPWL_EditImpl::GetWholeWordRange() const {
-  if (m_pVT->IsValid())
-    return CPVT_WordRange(m_pVT->GetBeginWordPlace(), m_pVT->GetEndWordPlace());
+  if (vt_->IsValid()) {
+    return CPVT_WordRange(vt_->GetBeginWordPlace(), vt_->GetEndWordPlace());
+  }
 
   return CPVT_WordRange();
 }
 
 CPVT_WordRange CPWL_EditImpl::GetVisibleWordRange() const {
-  if (m_bEnableOverflow)
+  if (enable_overflow_) {
     return GetWholeWordRange();
+  }
 
-  if (m_pVT->IsValid()) {
-    CFX_FloatRect rcPlate = m_pVT->GetPlateRect();
+  if (vt_->IsValid()) {
+    CFX_FloatRect rcPlate = vt_->GetPlateRect();
 
     CPVT_WordPlace place1 =
-        m_pVT->SearchWordPlace(EditToVT(CFX_PointF(rcPlate.left, rcPlate.top)));
-    CPVT_WordPlace place2 = m_pVT->SearchWordPlace(
+        vt_->SearchWordPlace(EditToVT(CFX_PointF(rcPlate.left, rcPlate.top)));
+    CPVT_WordPlace place2 = vt_->SearchWordPlace(
         EditToVT(CFX_PointF(rcPlate.right, rcPlate.bottom)));
 
     return CPVT_WordRange(place1, place2);
@@ -955,15 +1013,15 @@ CPVT_WordRange CPWL_EditImpl::GetVisibleWordRange() const {
 }
 
 CPVT_WordPlace CPWL_EditImpl::SearchWordPlace(const CFX_PointF& point) const {
-  if (m_pVT->IsValid()) {
-    return m_pVT->SearchWordPlace(EditToVT(point));
+  if (vt_->IsValid()) {
+    return vt_->SearchWordPlace(EditToVT(point));
   }
 
   return CPVT_WordPlace();
 }
 
 void CPWL_EditImpl::Paint() {
-  if (m_pVT->IsValid()) {
+  if (vt_->IsValid()) {
     RearrangeAll();
     ScrollToCaret();
     Refresh();
@@ -973,64 +1031,66 @@ void CPWL_EditImpl::Paint() {
 }
 
 void CPWL_EditImpl::RearrangeAll() {
-  if (m_pVT->IsValid()) {
-    m_pVT->UpdateWordPlace(m_wpCaret);
-    m_pVT->RearrangeAll();
-    m_pVT->UpdateWordPlace(m_wpCaret);
+  if (vt_->IsValid()) {
+    vt_->UpdateWordPlace(wp_caret_);
+    vt_->RearrangeAll();
+    vt_->UpdateWordPlace(wp_caret_);
     SetScrollInfo();
     SetContentChanged();
   }
 }
 
 void CPWL_EditImpl::RearrangePart(const CPVT_WordRange& range) {
-  if (m_pVT->IsValid()) {
-    m_pVT->UpdateWordPlace(m_wpCaret);
-    m_pVT->RearrangePart(range);
-    m_pVT->UpdateWordPlace(m_wpCaret);
+  if (vt_->IsValid()) {
+    vt_->UpdateWordPlace(wp_caret_);
+    vt_->RearrangePart(range);
+    vt_->UpdateWordPlace(wp_caret_);
     SetScrollInfo();
     SetContentChanged();
   }
 }
 
 void CPWL_EditImpl::SetContentChanged() {
-  if (m_pNotify) {
-    CFX_FloatRect rcContent = m_pVT->GetContentRect();
-    if (rcContent.Width() != m_rcOldContent.Width() ||
-        rcContent.Height() != m_rcOldContent.Height()) {
-      m_rcOldContent = rcContent;
+  if (notify_) {
+    CFX_FloatRect rcContent = vt_->GetContentRect();
+    if (rcContent.Width() != old_content_rect_.Width() ||
+        rcContent.Height() != old_content_rect_.Height()) {
+      old_content_rect_ = rcContent;
     }
   }
 }
 
 void CPWL_EditImpl::SelectAll() {
-  if (!m_pVT->IsValid())
+  if (!vt_->IsValid()) {
     return;
-  m_SelState = SelectState(GetWholeWordRange());
-  SetCaret(m_SelState.EndPos);
+  }
+  sel_state_ = SelectState(GetWholeWordRange());
+  SetCaret(sel_state_.EndPos);
   ScrollToCaret();
   Refresh();
   SetCaretInfo();
 }
 
 void CPWL_EditImpl::SelectNone() {
-  if (!m_pVT->IsValid() || m_SelState.IsEmpty())
+  if (!vt_->IsValid() || sel_state_.IsEmpty()) {
     return;
+  }
 
-  m_SelState.Reset();
+  sel_state_.Reset();
   Refresh();
 }
 
 bool CPWL_EditImpl::IsSelected() const {
-  return !m_SelState.IsEmpty();
+  return !sel_state_.IsEmpty();
 }
 
 CFX_PointF CPWL_EditImpl::VTToEdit(const CFX_PointF& point) const {
-  CFX_FloatRect rcContent = m_pVT->GetContentRect();
-  CFX_FloatRect rcPlate = m_pVT->GetPlateRect();
+  CFX_FloatRect rcContent = vt_->GetContentRect();
+  CFX_FloatRect rcPlate = vt_->GetPlateRect();
 
   float fPadding = 0.0f;
 
-  switch (m_nAlignment) {
+  switch (alignment_) {
     case 0:
       fPadding = 0.0f;
       break;
@@ -1042,17 +1102,17 @@ CFX_PointF CPWL_EditImpl::VTToEdit(const CFX_PointF& point) const {
       break;
   }
 
-  return CFX_PointF(point.x - (m_ptScrollPos.x - rcPlate.left),
-                    point.y - (m_ptScrollPos.y + fPadding - rcPlate.top));
+  return CFX_PointF(point.x - (scroll_pos_point_.x - rcPlate.left),
+                    point.y - (scroll_pos_point_.y + fPadding - rcPlate.top));
 }
 
 CFX_PointF CPWL_EditImpl::EditToVT(const CFX_PointF& point) const {
-  CFX_FloatRect rcContent = m_pVT->GetContentRect();
-  CFX_FloatRect rcPlate = m_pVT->GetPlateRect();
+  CFX_FloatRect rcContent = vt_->GetContentRect();
+  CFX_FloatRect rcPlate = vt_->GetPlateRect();
 
   float fPadding = 0.0f;
 
-  switch (m_nAlignment) {
+  switch (alignment_) {
     case 0:
       fPadding = 0.0f;
       break;
@@ -1064,8 +1124,8 @@ CFX_PointF CPWL_EditImpl::EditToVT(const CFX_PointF& point) const {
       break;
   }
 
-  return CFX_PointF(point.x + (m_ptScrollPos.x - rcPlate.left),
-                    point.y + (m_ptScrollPos.y + fPadding - rcPlate.top));
+  return CFX_PointF(point.x + (scroll_pos_point_.x - rcPlate.left),
+                    point.y + (scroll_pos_point_.y + fPadding - rcPlate.top));
 }
 
 CFX_FloatRect CPWL_EditImpl::VTToEdit(const CFX_FloatRect& rect) const {
@@ -1077,16 +1137,18 @@ CFX_FloatRect CPWL_EditImpl::VTToEdit(const CFX_FloatRect& rect) const {
 }
 
 void CPWL_EditImpl::SetScrollInfo() {
-  if (!m_pNotify)
+  if (!notify_) {
     return;
+  }
 
-  CFX_FloatRect rcPlate = m_pVT->GetPlateRect();
-  CFX_FloatRect rcContent = m_pVT->GetContentRect();
-  if (m_bNotifyFlag)
+  CFX_FloatRect rcPlate = vt_->GetPlateRect();
+  CFX_FloatRect rcContent = vt_->GetContentRect();
+  if (notify_flag_) {
     return;
+  }
 
-  AutoRestorer<bool> restorer(&m_bNotifyFlag);
-  m_bNotifyFlag = true;
+  AutoRestorer<bool> restorer(&notify_flag_);
+  notify_flag_ = true;
 
   PWL_SCROLL_INFO Info;
   Info.fPlateWidth = rcPlate.top - rcPlate.bottom;
@@ -1094,35 +1156,37 @@ void CPWL_EditImpl::SetScrollInfo() {
   Info.fContentMax = rcContent.top;
   Info.fSmallStep = rcPlate.Height() / 3;
   Info.fBigStep = rcPlate.Height();
-  m_pNotify->SetScrollInfo(Info);
+  notify_->SetScrollInfo(Info);
 }
 
 void CPWL_EditImpl::SetScrollPosX(float fx) {
-  if (!m_bEnableScroll)
+  if (!enable_scroll_) {
     return;
+  }
 
-  if (m_pVT->IsValid()) {
-    if (!FXSYS_IsFloatEqual(m_ptScrollPos.x, fx)) {
-      m_ptScrollPos.x = fx;
+  if (vt_->IsValid()) {
+    if (!FXSYS_IsFloatEqual(scroll_pos_point_.x, fx)) {
+      scroll_pos_point_.x = fx;
       Refresh();
     }
   }
 }
 
 void CPWL_EditImpl::SetScrollPosY(float fy) {
-  if (!m_bEnableScroll)
+  if (!enable_scroll_) {
     return;
+  }
 
-  if (m_pVT->IsValid()) {
-    if (!FXSYS_IsFloatEqual(m_ptScrollPos.y, fy)) {
-      m_ptScrollPos.y = fy;
+  if (vt_->IsValid()) {
+    if (!FXSYS_IsFloatEqual(scroll_pos_point_.y, fy)) {
+      scroll_pos_point_.y = fy;
       Refresh();
 
-      if (m_pNotify) {
-        if (!m_bNotifyFlag) {
-          AutoRestorer<bool> restorer(&m_bNotifyFlag);
-          m_bNotifyFlag = true;
-          m_pNotify->SetScrollPosition(fy);
+      if (notify_) {
+        if (!notify_flag_) {
+          AutoRestorer<bool> restorer(&notify_flag_);
+          notify_flag_ = true;
+          notify_->SetScrollPosition(fy);
         }
       }
     }
@@ -1137,20 +1201,20 @@ void CPWL_EditImpl::SetScrollPos(const CFX_PointF& point) {
 }
 
 CFX_PointF CPWL_EditImpl::GetScrollPos() const {
-  return m_ptScrollPos;
+  return scroll_pos_point_;
 }
 
 void CPWL_EditImpl::SetScrollLimit() {
-  if (m_pVT->IsValid()) {
-    CFX_FloatRect rcContent = m_pVT->GetContentRect();
-    CFX_FloatRect rcPlate = m_pVT->GetPlateRect();
+  if (vt_->IsValid()) {
+    CFX_FloatRect rcContent = vt_->GetContentRect();
+    CFX_FloatRect rcPlate = vt_->GetPlateRect();
 
     if (rcPlate.Width() > rcContent.Width()) {
       SetScrollPosX(rcPlate.left);
     } else {
-      if (FXSYS_IsFloatSmaller(m_ptScrollPos.x, rcContent.left)) {
+      if (FXSYS_IsFloatSmaller(scroll_pos_point_.x, rcContent.left)) {
         SetScrollPosX(rcContent.left);
-      } else if (FXSYS_IsFloatBigger(m_ptScrollPos.x,
+      } else if (FXSYS_IsFloatBigger(scroll_pos_point_.x,
                                      rcContent.right - rcPlate.Width())) {
         SetScrollPosX(rcContent.right - rcPlate.Width());
       }
@@ -1159,10 +1223,10 @@ void CPWL_EditImpl::SetScrollLimit() {
     if (rcPlate.Height() > rcContent.Height()) {
       SetScrollPosY(rcPlate.top);
     } else {
-      if (FXSYS_IsFloatSmaller(m_ptScrollPos.y,
+      if (FXSYS_IsFloatSmaller(scroll_pos_point_.y,
                                rcContent.bottom + rcPlate.Height())) {
         SetScrollPosY(rcContent.bottom + rcPlate.Height());
-      } else if (FXSYS_IsFloatBigger(m_ptScrollPos.y, rcContent.top)) {
+      } else if (FXSYS_IsFloatBigger(scroll_pos_point_.y, rcContent.top)) {
         SetScrollPosY(rcContent.top);
       }
     }
@@ -1172,31 +1236,32 @@ void CPWL_EditImpl::SetScrollLimit() {
 void CPWL_EditImpl::ScrollToCaret() {
   SetScrollLimit();
 
-  if (!m_pVT->IsValid())
+  if (!vt_->IsValid()) {
     return;
+  }
 
-  CPVT_VariableText::Iterator* pIterator = m_pVT->GetIterator();
-  pIterator->SetAt(m_wpCaret);
+  CPVT_VariableText::Iterator* pIterator = vt_->GetIterator();
+  pIterator->SetAt(wp_caret_);
 
   CFX_PointF ptHead;
   CFX_PointF ptFoot;
   CPVT_Word word;
   CPVT_Line line;
   if (pIterator->GetWord(word)) {
-    ptHead.x = word.ptWord.x + word.fWidth;
-    ptHead.y = word.ptWord.y + word.fAscent;
-    ptFoot.x = word.ptWord.x + word.fWidth;
-    ptFoot.y = word.ptWord.y + word.fDescent;
+    ptHead.x = word.CaretX();
+    ptHead.y = word.AscentY();
+    ptFoot.x = ptHead.x;
+    ptFoot.y = word.DescentY();
   } else if (pIterator->GetLine(line)) {
-    ptHead.x = line.ptLine.x;
+    ptHead.x = pIterator->GetLineCaretX(line);
     ptHead.y = line.ptLine.y + line.fLineAscent;
-    ptFoot.x = line.ptLine.x;
+    ptFoot.x = ptHead.x;
     ptFoot.y = line.ptLine.y + line.fLineDescent;
   }
 
   CFX_PointF ptHeadEdit = VTToEdit(ptHead);
   CFX_PointF ptFootEdit = VTToEdit(ptFoot);
-  CFX_FloatRect rcPlate = m_pVT->GetPlateRect();
+  CFX_FloatRect rcPlate = vt_->GetPlateRect();
   if (!FXSYS_IsFloatEqual(rcPlate.left, rcPlate.right)) {
     if (FXSYS_IsFloatSmaller(ptHeadEdit.x, rcPlate.left) ||
         FXSYS_IsFloatEqual(ptHeadEdit.x, rcPlate.left)) {
@@ -1221,65 +1286,68 @@ void CPWL_EditImpl::ScrollToCaret() {
 }
 
 void CPWL_EditImpl::Refresh() {
-  if (m_bEnableRefresh && m_pVT->IsValid()) {
-    m_Refresh.BeginRefresh();
+  if (enable_refresh_ && vt_->IsValid()) {
+    refresh_.BeginRefresh();
     RefreshPushLineRects(GetVisibleWordRange());
 
-    m_Refresh.NoAnalyse();
-    m_ptRefreshScrollPos = m_ptScrollPos;
+    refresh_.NoAnalyse();
+    pt_refresh_scroll_pos_ = scroll_pos_point_;
 
-    if (m_pNotify) {
-      if (!m_bNotifyFlag) {
-        AutoRestorer<bool> restorer(&m_bNotifyFlag);
-        m_bNotifyFlag = true;
-        std::vector<CFX_FloatRect>* pRects = m_Refresh.GetRefreshRects();
+    if (notify_) {
+      if (!notify_flag_) {
+        AutoRestorer<bool> restorer(&notify_flag_);
+        notify_flag_ = true;
+        std::vector<CFX_FloatRect>* pRects = refresh_.GetRefreshRects();
         for (auto& rect : *pRects) {
-          if (!m_pNotify->InvalidateRect(&rect)) {
-            m_pNotify = nullptr;  // Gone, dangling even.
+          if (!notify_->InvalidateRect(&rect)) {
+            notify_ = nullptr;  // Gone, dangling even.
             break;
           }
         }
       }
     }
 
-    m_Refresh.EndRefresh();
+    refresh_.EndRefresh();
   }
 }
 
 void CPWL_EditImpl::RefreshPushLineRects(const CPVT_WordRange& wr) {
-  if (!m_pVT->IsValid())
+  if (!vt_->IsValid()) {
     return;
+  }
 
-  CPVT_VariableText::Iterator* pIterator = m_pVT->GetIterator();
+  CPVT_VariableText::Iterator* pIterator = vt_->GetIterator();
   CPVT_WordPlace wpBegin = wr.BeginPos;
-  m_pVT->UpdateWordPlace(wpBegin);
+  vt_->UpdateWordPlace(wpBegin);
   CPVT_WordPlace wpEnd = wr.EndPos;
-  m_pVT->UpdateWordPlace(wpEnd);
+  vt_->UpdateWordPlace(wpEnd);
   pIterator->SetAt(wpBegin);
 
   CPVT_Line lineinfo;
   do {
-    if (!pIterator->GetLine(lineinfo))
+    if (!pIterator->GetLine(lineinfo)) {
       break;
-    if (lineinfo.lineplace.LineCmp(wpEnd) > 0)
+    }
+    if (lineinfo.lineplace.LineCmp(wpEnd) > 0) {
       break;
+    }
 
     CFX_FloatRect rcLine(lineinfo.ptLine.x,
                          lineinfo.ptLine.y + lineinfo.fLineDescent,
                          lineinfo.ptLine.x + lineinfo.fLineWidth,
                          lineinfo.ptLine.y + lineinfo.fLineAscent);
 
-    m_Refresh.Push(CPVT_WordRange(lineinfo.lineplace, lineinfo.lineEnd),
-                   VTToEdit(rcLine));
+    refresh_.Push(CPVT_WordRange(lineinfo.lineplace, lineinfo.lineEnd),
+                  VTToEdit(rcLine));
   } while (pIterator->NextLine());
 }
 
 void CPWL_EditImpl::RefreshWordRange(const CPVT_WordRange& wr) {
-  CPVT_VariableText::Iterator* pIterator = m_pVT->GetIterator();
+  CPVT_VariableText::Iterator* pIterator = vt_->GetIterator();
   CPVT_WordRange wrTemp = wr;
 
-  m_pVT->UpdateWordPlace(wrTemp.BeginPos);
-  m_pVT->UpdateWordPlace(wrTemp.EndPos);
+  vt_->UpdateWordPlace(wrTemp.BeginPos);
+  vt_->UpdateWordPlace(wrTemp.EndPos);
   pIterator->SetAt(wrTemp.BeginPos);
 
   CPVT_Word wordinfo;
@@ -1288,25 +1356,23 @@ void CPWL_EditImpl::RefreshWordRange(const CPVT_WordRange& wr) {
 
   while (pIterator->NextWord()) {
     place = pIterator->GetWordPlace();
-    if (place > wrTemp.EndPos)
+    if (place > wrTemp.EndPos) {
       break;
+    }
 
     pIterator->GetWord(wordinfo);
     pIterator->GetLine(lineinfo);
     if (place.LineCmp(wrTemp.BeginPos) == 0 ||
         place.LineCmp(wrTemp.EndPos) == 0) {
-      CFX_FloatRect rcWord(wordinfo.ptWord.x,
-                           lineinfo.ptLine.y + lineinfo.fLineDescent,
-                           wordinfo.ptWord.x + wordinfo.fWidth,
-                           lineinfo.ptLine.y + lineinfo.fLineAscent);
+      CFX_FloatRect word_rect = GetWordRect(wordinfo, lineinfo);
 
-      if (m_pNotify) {
-        if (!m_bNotifyFlag) {
-          AutoRestorer<bool> restorer(&m_bNotifyFlag);
-          m_bNotifyFlag = true;
-          CFX_FloatRect rcRefresh = VTToEdit(rcWord);
-          if (!m_pNotify->InvalidateRect(&rcRefresh)) {
-            m_pNotify = nullptr;  // Gone, dangling even.
+      if (notify_) {
+        if (!notify_flag_) {
+          AutoRestorer<bool> restorer(&notify_flag_);
+          notify_flag_ = true;
+          CFX_FloatRect rcRefresh = VTToEdit(word_rect);
+          if (!notify_->InvalidateRect(&rcRefresh)) {
+            notify_ = nullptr;  // Gone, dangling even.
           }
         }
       }
@@ -1316,13 +1382,13 @@ void CPWL_EditImpl::RefreshWordRange(const CPVT_WordRange& wr) {
                            lineinfo.ptLine.x + lineinfo.fLineWidth,
                            lineinfo.ptLine.y + lineinfo.fLineAscent);
 
-      if (m_pNotify) {
-        if (!m_bNotifyFlag) {
-          AutoRestorer<bool> restorer(&m_bNotifyFlag);
-          m_bNotifyFlag = true;
+      if (notify_) {
+        if (!notify_flag_) {
+          AutoRestorer<bool> restorer(&notify_flag_);
+          notify_flag_ = true;
           CFX_FloatRect rcRefresh = VTToEdit(rcLine);
-          if (!m_pNotify->InvalidateRect(&rcRefresh)) {
-            m_pNotify = nullptr;  // Gone, dangling even.
+          if (!notify_->InvalidateRect(&rcRefresh)) {
+            notify_ = nullptr;  // Gone, dangling even.
           }
         }
       }
@@ -1333,36 +1399,36 @@ void CPWL_EditImpl::RefreshWordRange(const CPVT_WordRange& wr) {
 }
 
 void CPWL_EditImpl::SetCaret(const CPVT_WordPlace& place) {
-  m_wpOldCaret = m_wpCaret;
-  m_wpCaret = place;
+  wp_old_caret_ = wp_caret_;
+  wp_caret_ = place;
 }
 
 void CPWL_EditImpl::SetCaretInfo() {
-  if (m_pNotify) {
-    if (!m_bNotifyFlag) {
-      CPVT_VariableText::Iterator* pIterator = m_pVT->GetIterator();
-      pIterator->SetAt(m_wpCaret);
+  if (notify_) {
+    if (!notify_flag_) {
+      CPVT_VariableText::Iterator* pIterator = vt_->GetIterator();
+      pIterator->SetAt(wp_caret_);
 
       CFX_PointF ptHead;
       CFX_PointF ptFoot;
       CPVT_Word word;
       CPVT_Line line;
       if (pIterator->GetWord(word)) {
-        ptHead.x = word.ptWord.x + word.fWidth;
-        ptHead.y = word.ptWord.y + word.fAscent;
-        ptFoot.x = word.ptWord.x + word.fWidth;
-        ptFoot.y = word.ptWord.y + word.fDescent;
+        ptHead.x = word.CaretX();
+        ptHead.y = word.AscentY();
+        ptFoot.x = ptHead.x;
+        ptFoot.y = word.DescentY();
       } else if (pIterator->GetLine(line)) {
-        ptHead.x = line.ptLine.x;
+        ptHead.x = pIterator->GetLineCaretX(line);
         ptHead.y = line.ptLine.y + line.fLineAscent;
-        ptFoot.x = line.ptLine.x;
+        ptFoot.x = ptHead.x;
         ptFoot.y = line.ptLine.y + line.fLineDescent;
       }
 
-      AutoRestorer<bool> restorer(&m_bNotifyFlag);
-      m_bNotifyFlag = true;
-      m_pNotify->SetCaret(m_SelState.IsEmpty(), VTToEdit(ptHead),
-                          VTToEdit(ptFoot));
+      AutoRestorer<bool> restorer(&notify_flag_);
+      notify_flag_ = true;
+      notify_->SetCaret(sel_state_.IsEmpty(), VTToEdit(ptHead),
+                        VTToEdit(ptFoot));
     }
   }
 }
@@ -1370,12 +1436,13 @@ void CPWL_EditImpl::SetCaretInfo() {
 void CPWL_EditImpl::OnMouseDown(const CFX_PointF& point,
                                 bool bShift,
                                 bool bCtrl) {
-  if (!m_pVT->IsValid())
+  if (!vt_->IsValid()) {
     return;
+  }
 
   SelectNone();
-  SetCaret(m_pVT->SearchWordPlace(EditToVT(point)));
-  m_SelState.Set(m_wpCaret, m_wpCaret);
+  SetCaret(vt_->SearchWordPlace(EditToVT(point)));
+  sel_state_.Set(wp_caret_, wp_caret_);
   ScrollToCaret();
   SetCaretOrigin();
   SetCaretInfo();
@@ -1384,14 +1451,16 @@ void CPWL_EditImpl::OnMouseDown(const CFX_PointF& point,
 void CPWL_EditImpl::OnMouseMove(const CFX_PointF& point,
                                 bool bShift,
                                 bool bCtrl) {
-  if (!m_pVT->IsValid())
+  if (!vt_->IsValid()) {
     return;
+  }
 
-  SetCaret(m_pVT->SearchWordPlace(EditToVT(point)));
-  if (m_wpCaret == m_wpOldCaret)
+  SetCaret(vt_->SearchWordPlace(EditToVT(point)));
+  if (wp_caret_ == wp_old_caret_) {
     return;
+  }
 
-  m_SelState.SetEndPos(m_wpCaret);
+  sel_state_.SetEndPos(wp_caret_);
   ScrollToCaret();
   Refresh();
   SetCaretOrigin();
@@ -1399,17 +1468,19 @@ void CPWL_EditImpl::OnMouseMove(const CFX_PointF& point,
 }
 
 void CPWL_EditImpl::OnVK_UP(bool bShift) {
-  if (!m_pVT->IsValid())
+  if (!vt_->IsValid()) {
     return;
+  }
 
-  SetCaret(m_pVT->GetUpWordPlace(m_wpCaret, m_ptCaret));
+  SetCaret(vt_->GetUpWordPlace(wp_caret_, caret_point_));
   if (bShift) {
-    if (m_SelState.IsEmpty())
-      m_SelState.Set(m_wpOldCaret, m_wpCaret);
-    else
-      m_SelState.SetEndPos(m_wpCaret);
+    if (sel_state_.IsEmpty()) {
+      sel_state_.Set(wp_old_caret_, wp_caret_);
+    } else {
+      sel_state_.SetEndPos(wp_caret_);
+    }
 
-    if (m_wpOldCaret != m_wpCaret) {
+    if (wp_old_caret_ != wp_caret_) {
       ScrollToCaret();
       Refresh();
       SetCaretInfo();
@@ -1422,17 +1493,19 @@ void CPWL_EditImpl::OnVK_UP(bool bShift) {
 }
 
 void CPWL_EditImpl::OnVK_DOWN(bool bShift) {
-  if (!m_pVT->IsValid())
+  if (!vt_->IsValid()) {
     return;
+  }
 
-  SetCaret(m_pVT->GetDownWordPlace(m_wpCaret, m_ptCaret));
+  SetCaret(vt_->GetDownWordPlace(wp_caret_, caret_point_));
   if (bShift) {
-    if (m_SelState.IsEmpty())
-      m_SelState.Set(m_wpOldCaret, m_wpCaret);
-    else
-      m_SelState.SetEndPos(m_wpCaret);
+    if (sel_state_.IsEmpty()) {
+      sel_state_.Set(wp_old_caret_, wp_caret_);
+    } else {
+      sel_state_.SetEndPos(wp_caret_);
+    }
 
-    if (m_wpOldCaret != m_wpCaret) {
+    if (wp_old_caret_ != wp_caret_) {
       ScrollToCaret();
       Refresh();
       SetCaretInfo();
@@ -1445,41 +1518,44 @@ void CPWL_EditImpl::OnVK_DOWN(bool bShift) {
 }
 
 void CPWL_EditImpl::OnVK_LEFT(bool bShift) {
-  if (!m_pVT->IsValid())
+  if (!vt_->IsValid()) {
     return;
+  }
 
   if (bShift) {
-    if (m_wpCaret == m_pVT->GetLineBeginPlace(m_wpCaret) &&
-        m_wpCaret != m_pVT->GetSectionBeginPlace(m_wpCaret)) {
-      SetCaret(m_pVT->GetPrevWordPlace(m_wpCaret));
+    if (wp_caret_ == vt_->GetLineBeginPlace(wp_caret_) &&
+        wp_caret_ != vt_->GetSectionBeginPlace(wp_caret_)) {
+      SetCaret(vt_->GetPrevWordPlace(wp_caret_));
     }
-    SetCaret(m_pVT->GetPrevWordPlace(m_wpCaret));
-    if (m_SelState.IsEmpty())
-      m_SelState.Set(m_wpOldCaret, m_wpCaret);
-    else
-      m_SelState.SetEndPos(m_wpCaret);
+    SetCaret(vt_->GetPrevWordPlace(wp_caret_));
+    if (sel_state_.IsEmpty()) {
+      sel_state_.Set(wp_old_caret_, wp_caret_);
+    } else {
+      sel_state_.SetEndPos(wp_caret_);
+    }
 
-    if (m_wpOldCaret != m_wpCaret) {
+    if (wp_old_caret_ != wp_caret_) {
       ScrollToCaret();
       Refresh();
       SetCaretInfo();
     }
   } else {
-    if (!m_SelState.IsEmpty()) {
-      if (m_SelState.BeginPos < m_SelState.EndPos)
-        SetCaret(m_SelState.BeginPos);
-      else
-        SetCaret(m_SelState.EndPos);
+    if (!sel_state_.IsEmpty()) {
+      if (sel_state_.BeginPos < sel_state_.EndPos) {
+        SetCaret(sel_state_.BeginPos);
+      } else {
+        SetCaret(sel_state_.EndPos);
+      }
 
       SelectNone();
       ScrollToCaret();
       SetCaretInfo();
     } else {
-      if (m_wpCaret == m_pVT->GetLineBeginPlace(m_wpCaret) &&
-          m_wpCaret != m_pVT->GetSectionBeginPlace(m_wpCaret)) {
-        SetCaret(m_pVT->GetPrevWordPlace(m_wpCaret));
+      if (wp_caret_ == vt_->GetLineBeginPlace(wp_caret_) &&
+          wp_caret_ != vt_->GetSectionBeginPlace(wp_caret_)) {
+        SetCaret(vt_->GetPrevWordPlace(wp_caret_));
       }
-      SetCaret(m_pVT->GetPrevWordPlace(m_wpCaret));
+      SetCaret(vt_->GetPrevWordPlace(wp_caret_));
       ScrollToCaret();
       SetCaretOrigin();
       SetCaretInfo();
@@ -1488,40 +1564,44 @@ void CPWL_EditImpl::OnVK_LEFT(bool bShift) {
 }
 
 void CPWL_EditImpl::OnVK_RIGHT(bool bShift) {
-  if (!m_pVT->IsValid())
+  if (!vt_->IsValid()) {
     return;
+  }
 
   if (bShift) {
-    SetCaret(m_pVT->GetNextWordPlace(m_wpCaret));
-    if (m_wpCaret == m_pVT->GetLineEndPlace(m_wpCaret) &&
-        m_wpCaret != m_pVT->GetSectionEndPlace(m_wpCaret))
-      SetCaret(m_pVT->GetNextWordPlace(m_wpCaret));
+    SetCaret(vt_->GetNextWordPlace(wp_caret_));
+    if (wp_caret_ == vt_->GetLineEndPlace(wp_caret_) &&
+        wp_caret_ != vt_->GetSectionEndPlace(wp_caret_)) {
+      SetCaret(vt_->GetNextWordPlace(wp_caret_));
+    }
 
-    if (m_SelState.IsEmpty())
-      m_SelState.Set(m_wpOldCaret, m_wpCaret);
-    else
-      m_SelState.SetEndPos(m_wpCaret);
+    if (sel_state_.IsEmpty()) {
+      sel_state_.Set(wp_old_caret_, wp_caret_);
+    } else {
+      sel_state_.SetEndPos(wp_caret_);
+    }
 
-    if (m_wpOldCaret != m_wpCaret) {
+    if (wp_old_caret_ != wp_caret_) {
       ScrollToCaret();
       Refresh();
       SetCaretInfo();
     }
   } else {
-    if (!m_SelState.IsEmpty()) {
-      if (m_SelState.BeginPos > m_SelState.EndPos)
-        SetCaret(m_SelState.BeginPos);
-      else
-        SetCaret(m_SelState.EndPos);
+    if (!sel_state_.IsEmpty()) {
+      if (sel_state_.BeginPos > sel_state_.EndPos) {
+        SetCaret(sel_state_.BeginPos);
+      } else {
+        SetCaret(sel_state_.EndPos);
+      }
 
       SelectNone();
       ScrollToCaret();
       SetCaretInfo();
     } else {
-      SetCaret(m_pVT->GetNextWordPlace(m_wpCaret));
-      if (m_wpCaret == m_pVT->GetLineEndPlace(m_wpCaret) &&
-          m_wpCaret != m_pVT->GetSectionEndPlace(m_wpCaret)) {
-        SetCaret(m_pVT->GetNextWordPlace(m_wpCaret));
+      SetCaret(vt_->GetNextWordPlace(wp_caret_));
+      if (wp_caret_ == vt_->GetLineEndPlace(wp_caret_) &&
+          wp_caret_ != vt_->GetSectionEndPlace(wp_caret_)) {
+        SetCaret(vt_->GetNextWordPlace(wp_caret_));
       }
       ScrollToCaret();
       SetCaretOrigin();
@@ -1531,34 +1611,38 @@ void CPWL_EditImpl::OnVK_RIGHT(bool bShift) {
 }
 
 void CPWL_EditImpl::OnVK_HOME(bool bShift, bool bCtrl) {
-  if (!m_pVT->IsValid())
+  if (!vt_->IsValid()) {
     return;
+  }
 
   if (bShift) {
-    if (bCtrl)
-      SetCaret(m_pVT->GetBeginWordPlace());
-    else
-      SetCaret(m_pVT->GetLineBeginPlace(m_wpCaret));
+    if (bCtrl) {
+      SetCaret(vt_->GetBeginWordPlace());
+    } else {
+      SetCaret(vt_->GetLineBeginPlace(wp_caret_));
+    }
 
-    if (m_SelState.IsEmpty())
-      m_SelState.Set(m_wpOldCaret, m_wpCaret);
-    else
-      m_SelState.SetEndPos(m_wpCaret);
+    if (sel_state_.IsEmpty()) {
+      sel_state_.Set(wp_old_caret_, wp_caret_);
+    } else {
+      sel_state_.SetEndPos(wp_caret_);
+    }
 
     ScrollToCaret();
     Refresh();
     SetCaretInfo();
   } else {
-    if (!m_SelState.IsEmpty()) {
-      SetCaret(std::min(m_SelState.BeginPos, m_SelState.EndPos));
+    if (!sel_state_.IsEmpty()) {
+      SetCaret(std::min(sel_state_.BeginPos, sel_state_.EndPos));
       SelectNone();
       ScrollToCaret();
       SetCaretInfo();
     } else {
-      if (bCtrl)
-        SetCaret(m_pVT->GetBeginWordPlace());
-      else
-        SetCaret(m_pVT->GetLineBeginPlace(m_wpCaret));
+      if (bCtrl) {
+        SetCaret(vt_->GetBeginWordPlace());
+      } else {
+        SetCaret(vt_->GetLineBeginPlace(wp_caret_));
+      }
 
       ScrollToCaret();
       SetCaretOrigin();
@@ -1568,34 +1652,38 @@ void CPWL_EditImpl::OnVK_HOME(bool bShift, bool bCtrl) {
 }
 
 void CPWL_EditImpl::OnVK_END(bool bShift, bool bCtrl) {
-  if (!m_pVT->IsValid())
+  if (!vt_->IsValid()) {
     return;
+  }
 
   if (bShift) {
-    if (bCtrl)
-      SetCaret(m_pVT->GetEndWordPlace());
-    else
-      SetCaret(m_pVT->GetLineEndPlace(m_wpCaret));
+    if (bCtrl) {
+      SetCaret(vt_->GetEndWordPlace());
+    } else {
+      SetCaret(vt_->GetLineEndPlace(wp_caret_));
+    }
 
-    if (m_SelState.IsEmpty())
-      m_SelState.Set(m_wpOldCaret, m_wpCaret);
-    else
-      m_SelState.SetEndPos(m_wpCaret);
+    if (sel_state_.IsEmpty()) {
+      sel_state_.Set(wp_old_caret_, wp_caret_);
+    } else {
+      sel_state_.SetEndPos(wp_caret_);
+    }
 
     ScrollToCaret();
     Refresh();
     SetCaretInfo();
   } else {
-    if (!m_SelState.IsEmpty()) {
-      SetCaret(std::max(m_SelState.BeginPos, m_SelState.EndPos));
+    if (!sel_state_.IsEmpty()) {
+      SetCaret(std::max(sel_state_.BeginPos, sel_state_.EndPos));
       SelectNone();
       ScrollToCaret();
       SetCaretInfo();
     } else {
-      if (bCtrl)
-        SetCaret(m_pVT->GetEndWordPlace());
-      else
-        SetCaret(m_pVT->GetLineEndPlace(m_wpCaret));
+      if (bCtrl) {
+        SetCaret(vt_->GetEndWordPlace());
+      } else {
+        SetCaret(vt_->GetLineEndPlace(wp_caret_));
+      }
 
       ScrollToCaret();
       SetCaretOrigin();
@@ -1607,98 +1695,105 @@ void CPWL_EditImpl::OnVK_END(bool bShift, bool bCtrl) {
 bool CPWL_EditImpl::InsertWord(uint16_t word,
                                FX_Charset charset,
                                bool bAddUndo) {
-  if (IsTextOverflow() || !m_pVT->IsValid())
+  if (IsTextOverflow() || !vt_->IsValid()) {
     return false;
-
-  m_pVT->UpdateWordPlace(m_wpCaret);
-  SetCaret(
-      m_pVT->InsertWord(m_wpCaret, word, GetCharSetFromUnicode(word, charset)));
-  m_SelState.Set(m_wpCaret, m_wpCaret);
-  if (m_wpCaret == m_wpOldCaret)
-    return false;
-
-  if (bAddUndo && m_bEnableUndo) {
-    AddEditUndoItem(std::make_unique<UndoInsertWord>(this, m_wpOldCaret,
-                                                     m_wpCaret, word, charset));
   }
-  PaintInsertText(m_wpOldCaret, m_wpCaret);
+
+  vt_->UpdateWordPlace(wp_caret_);
+  SetCaret(
+      vt_->InsertWord(wp_caret_, word, GetCharSetFromUnicode(word, charset)));
+  sel_state_.Set(wp_caret_, wp_caret_);
+  if (wp_caret_ == wp_old_caret_) {
+    return false;
+  }
+
+  if (bAddUndo && enable_undo_) {
+    AddEditUndoItem(std::make_unique<UndoInsertWord>(this, wp_old_caret_,
+                                                     wp_caret_, word, charset));
+  }
+  PaintInsertText(wp_old_caret_, wp_caret_);
   return true;
 }
 
-bool CPWL_EditImpl::InsertReturn(bool bAddUndo) {
-  if (IsTextOverflow() || !m_pVT->IsValid())
-    return false;
-
-  m_pVT->UpdateWordPlace(m_wpCaret);
-  SetCaret(m_pVT->InsertSection(m_wpCaret));
-  m_SelState.Set(m_wpCaret, m_wpCaret);
-  if (m_wpCaret == m_wpOldCaret)
-    return false;
-
-  if (bAddUndo && m_bEnableUndo) {
-    AddEditUndoItem(
-        std::make_unique<UndoInsertReturn>(this, m_wpOldCaret, m_wpCaret));
+void CPWL_EditImpl::InsertReturn(bool bAddUndo) {
+  if (IsTextOverflow() || !vt_->IsValid()) {
+    return;
   }
-  RearrangePart(CPVT_WordRange(m_wpOldCaret, m_wpCaret));
+
+  vt_->UpdateWordPlace(wp_caret_);
+  SetCaret(vt_->InsertSection(wp_caret_));
+  sel_state_.Set(wp_caret_, wp_caret_);
+  if (wp_caret_ == wp_old_caret_) {
+    return;
+  }
+
+  if (bAddUndo && enable_undo_) {
+    AddEditUndoItem(
+        std::make_unique<UndoInsertReturn>(this, wp_old_caret_, wp_caret_));
+  }
+  RearrangePart(CPVT_WordRange(wp_old_caret_, wp_caret_));
   ScrollToCaret();
   Refresh();
   SetCaretOrigin();
   SetCaretInfo();
-  return true;
 }
 
-bool CPWL_EditImpl::Backspace(bool bAddUndo) {
-  if (!m_pVT->IsValid() || m_wpCaret == m_pVT->GetBeginWordPlace())
-    return false;
+void CPWL_EditImpl::Backspace(bool bAddUndo) {
+  if (!vt_->IsValid() || wp_caret_ == vt_->GetBeginWordPlace()) {
+    return;
+  }
 
   CPVT_Word word;
   if (bAddUndo) {
-    CPVT_VariableText::Iterator* pIterator = m_pVT->GetIterator();
-    pIterator->SetAt(m_wpCaret);
+    CPVT_VariableText::Iterator* pIterator = vt_->GetIterator();
+    pIterator->SetAt(wp_caret_);
     pIterator->GetWord(word);
   }
-  m_pVT->UpdateWordPlace(m_wpCaret);
-  SetCaret(m_pVT->BackSpaceWord(m_wpCaret));
-  m_SelState.Set(m_wpCaret, m_wpCaret);
-  if (m_wpCaret == m_wpOldCaret)
-    return false;
-
-  if (bAddUndo && m_bEnableUndo) {
-    AddEditUndoItem(std::make_unique<UndoBackspace>(
-        this, m_wpOldCaret, m_wpCaret, word.Word, word.nCharset));
+  vt_->UpdateWordPlace(wp_caret_);
+  SetCaret(vt_->BackSpaceWord(wp_caret_));
+  sel_state_.Set(wp_caret_, wp_caret_);
+  if (wp_caret_ == wp_old_caret_) {
+    return;
   }
-  RearrangePart(CPVT_WordRange(m_wpCaret, m_wpOldCaret));
+
+  if (bAddUndo && enable_undo_) {
+    AddEditUndoItem(std::make_unique<UndoBackspace>(
+        this, wp_old_caret_, wp_caret_, word.word(), word.charset()));
+  }
+  RearrangePart(CPVT_WordRange(wp_caret_, wp_old_caret_));
   ScrollToCaret();
   Refresh();
   SetCaretOrigin();
   SetCaretInfo();
-  return true;
 }
 
 bool CPWL_EditImpl::Delete(bool bAddUndo) {
-  if (!m_pVT->IsValid() || m_wpCaret == m_pVT->GetEndWordPlace())
+  if (!vt_->IsValid() || wp_caret_ == vt_->GetEndWordPlace()) {
     return false;
+  }
 
   CPVT_Word word;
   if (bAddUndo) {
-    CPVT_VariableText::Iterator* pIterator = m_pVT->GetIterator();
-    pIterator->SetAt(m_pVT->GetNextWordPlace(m_wpCaret));
+    CPVT_VariableText::Iterator* pIterator = vt_->GetIterator();
+    pIterator->SetAt(vt_->GetNextWordPlace(wp_caret_));
     pIterator->GetWord(word);
   }
-  m_pVT->UpdateWordPlace(m_wpCaret);
-  bool bSecEnd = (m_wpCaret == m_pVT->GetSectionEndPlace(m_wpCaret));
-  SetCaret(m_pVT->DeleteWord(m_wpCaret));
-  m_SelState.Set(m_wpCaret, m_wpCaret);
-  if (bAddUndo && m_bEnableUndo) {
+  vt_->UpdateWordPlace(wp_caret_);
+  bool bSecEnd = (wp_caret_ == vt_->GetSectionEndPlace(wp_caret_));
+  SetCaret(vt_->DeleteWord(wp_caret_));
+  sel_state_.Set(wp_caret_, wp_caret_);
+  if (bAddUndo && enable_undo_) {
     if (bSecEnd) {
-      AddEditUndoItem(std::make_unique<UndoDelete>(
-          this, m_wpOldCaret, m_wpCaret, word.Word, word.nCharset, bSecEnd));
+      AddEditUndoItem(std::make_unique<UndoDelete>(this, wp_old_caret_,
+                                                   wp_caret_, word.word(),
+                                                   word.charset(), bSecEnd));
     } else {
-      AddEditUndoItem(std::make_unique<UndoDelete>(
-          this, m_wpOldCaret, m_wpCaret, word.Word, word.nCharset, bSecEnd));
+      AddEditUndoItem(std::make_unique<UndoDelete>(this, wp_old_caret_,
+                                                   wp_caret_, word.word(),
+                                                   word.charset(), bSecEnd));
     }
   }
-  RearrangePart(CPVT_WordRange(m_wpOldCaret, m_wpCaret));
+  RearrangePart(CPVT_WordRange(wp_old_caret_, wp_caret_));
   ScrollToCaret();
   Refresh();
   SetCaretOrigin();
@@ -1707,9 +1802,9 @@ bool CPWL_EditImpl::Delete(bool bAddUndo) {
 }
 
 bool CPWL_EditImpl::Clear() {
-  if (m_pVT->IsValid()) {
-    m_pVT->DeleteWords(GetWholeWordRange());
-    SetCaret(m_pVT->GetBeginWordPlace());
+  if (vt_->IsValid()) {
+    vt_->DeleteWords(GetWholeWordRange());
+    SetCaret(vt_->GetBeginWordPlace());
 
     return true;
   }
@@ -1718,17 +1813,18 @@ bool CPWL_EditImpl::Clear() {
 }
 
 bool CPWL_EditImpl::Clear(bool bAddUndo) {
-  if (!m_pVT->IsValid() || m_SelState.IsEmpty())
+  if (!vt_->IsValid() || sel_state_.IsEmpty()) {
     return false;
+  }
 
-  CPVT_WordRange range = m_SelState.ConvertToWordRange();
-  if (bAddUndo && m_bEnableUndo) {
+  CPVT_WordRange range = sel_state_.ConvertToWordRange();
+  if (bAddUndo && enable_undo_) {
     AddEditUndoItem(
         std::make_unique<UndoClear>(this, range, GetSelectedText()));
   }
   SelectNone();
-  SetCaret(m_pVT->DeleteWords(range));
-  m_SelState.Set(m_wpCaret, m_wpCaret);
+  SetCaret(vt_->DeleteWords(range));
+  sel_state_.Set(wp_caret_, wp_caret_);
   RearrangePart(range);
   ScrollToCaret();
   Refresh();
@@ -1737,29 +1833,30 @@ bool CPWL_EditImpl::Clear(bool bAddUndo) {
   return true;
 }
 
-bool CPWL_EditImpl::InsertText(const WideString& sText,
+void CPWL_EditImpl::InsertText(const WideString& sText,
                                FX_Charset charset,
                                bool bAddUndo) {
-  if (IsTextOverflow())
-    return false;
-
-  m_pVT->UpdateWordPlace(m_wpCaret);
-  SetCaret(DoInsertText(m_wpCaret, sText, charset));
-  m_SelState.Set(m_wpCaret, m_wpCaret);
-  if (m_wpCaret == m_wpOldCaret)
-    return false;
-
-  if (bAddUndo && m_bEnableUndo) {
-    AddEditUndoItem(std::make_unique<UndoInsertText>(
-        this, m_wpOldCaret, m_wpCaret, sText, charset));
+  if (IsTextOverflow()) {
+    return;
   }
-  PaintInsertText(m_wpOldCaret, m_wpCaret);
-  return true;
+
+  vt_->UpdateWordPlace(wp_caret_);
+  SetCaret(DoInsertText(wp_caret_, sText, charset));
+  sel_state_.Set(wp_caret_, wp_caret_);
+  if (wp_caret_ == wp_old_caret_) {
+    return;
+  }
+
+  if (bAddUndo && enable_undo_) {
+    AddEditUndoItem(std::make_unique<UndoInsertText>(
+        this, wp_old_caret_, wp_caret_, sText, charset));
+  }
+  PaintInsertText(wp_old_caret_, wp_caret_);
 }
 
 void CPWL_EditImpl::PaintInsertText(const CPVT_WordPlace& wpOld,
                                     const CPVT_WordPlace& wpNew) {
-  if (m_pVT->IsValid()) {
+  if (vt_->IsValid()) {
     RearrangePart(CPVT_WordRange(wpOld, wpNew));
     ScrollToCaret();
     Refresh();
@@ -1769,29 +1866,68 @@ void CPWL_EditImpl::PaintInsertText(const CPVT_WordPlace& wpOld,
 }
 
 void CPWL_EditImpl::ReplaceAndKeepSelection(const WideString& text) {
-  AddEditUndoItem(std::make_unique<UndoReplaceSelection>(this, false));
+  AddEditUndoItem(std::make_unique<UndoReplaceSelection>());
   ClearSelection();
 
-  // Select the inserted text.
-  CPVT_WordPlace caret_before_insert = m_wpCaret;
+  // Insert the text and then select it
+  CPVT_WordPlace caret_before_insert = wp_caret_;
   InsertText(text, FX_Charset::kDefault);
-  CPVT_WordPlace caret_after_insert = m_wpCaret;
-  m_SelState.Set(caret_before_insert, caret_after_insert);
+  CPVT_WordPlace caret_after_insert = wp_caret_;
+  sel_state_.Set(caret_before_insert, caret_after_insert);
 
-  AddEditUndoItem(std::make_unique<UndoReplaceSelection>(this, true));
+  AddEditUndoItem(std::make_unique<UndoReplaceSelection>());
 }
 
 void CPWL_EditImpl::ReplaceSelection(const WideString& text) {
-  AddEditUndoItem(std::make_unique<UndoReplaceSelection>(this, false));
+  // UndoReplaceSelection acts as a sentinel object in the undo queue. Since
+  // ClearSelection and InsertText only optionally add undo items there are a
+  // variable number of items in the queue for this action. These sentinel
+  // objects mark the start and the end of the series of related undo items.
+  AddEditUndoItem(std::make_unique<UndoReplaceSelection>());
   ClearSelection();
   InsertText(text, FX_Charset::kDefault);
-  AddEditUndoItem(std::make_unique<UndoReplaceSelection>(this, true));
+  AddEditUndoItem(std::make_unique<UndoReplaceSelection>());
+}
+
+void CPWL_EditImpl::TypeChar(uint16_t word, FX_Charset charset) {
+  bool was_selected = IsSelected();
+
+  // Backspace is special because it always needs only one undo item.
+  // ClearSelection() deletes the selected text so Backspace() isn't needed in
+  // that case.
+  if (word == pdfium::ascii::kBackspace) {
+    if (was_selected) {
+      ClearSelection();
+    } else {
+      Backspace();
+    }
+    return;
+  }
+
+  // Don't add the UndoReplaceSelection sentinel items if there's no selection
+  // so that in the normal "typing one character" case only one undo item goes
+  // into the queue.
+  if (was_selected) {
+    AddEditUndoItem(std::make_unique<UndoReplaceSelection>());
+    ClearSelection();
+  }
+
+  if (word == pdfium::ascii::kReturn) {
+    InsertReturn();
+  } else {
+    // Not a special character, just typing letters
+    InsertWord(word, charset);
+  }
+
+  if (was_selected) {
+    AddEditUndoItem(std::make_unique<UndoReplaceSelection>());
+  }
 }
 
 bool CPWL_EditImpl::Redo() {
-  if (m_bEnableUndo) {
-    if (m_Undo.CanRedo()) {
-      m_Undo.Redo();
+  if (enable_undo_) {
+    if (undo_.CanRedo()) {
+      undo_.Redo();
       return true;
     }
   }
@@ -1800,9 +1936,9 @@ bool CPWL_EditImpl::Redo() {
 }
 
 bool CPWL_EditImpl::Undo() {
-  if (m_bEnableUndo) {
-    if (m_Undo.CanUndo()) {
-      m_Undo.Undo();
+  if (enable_undo_) {
+    if (undo_.CanUndo()) {
+      undo_.Undo();
       return true;
     }
   }
@@ -1811,102 +1947,111 @@ bool CPWL_EditImpl::Undo() {
 }
 
 void CPWL_EditImpl::SetCaretOrigin() {
-  if (!m_pVT->IsValid())
+  if (!vt_->IsValid()) {
     return;
+  }
 
-  CPVT_VariableText::Iterator* pIterator = m_pVT->GetIterator();
-  pIterator->SetAt(m_wpCaret);
+  CPVT_VariableText::Iterator* pIterator = vt_->GetIterator();
+  pIterator->SetAt(wp_caret_);
   CPVT_Word word;
   CPVT_Line line;
   if (pIterator->GetWord(word)) {
-    m_ptCaret.x = word.ptWord.x + word.fWidth;
-    m_ptCaret.y = word.ptWord.y;
+    caret_point_.x = word.CaretX();
+    caret_point_.y = word.location().y;
   } else if (pIterator->GetLine(line)) {
-    m_ptCaret.x = line.ptLine.x;
-    m_ptCaret.y = line.ptLine.y;
+    caret_point_.x = line.ptLine.x;
+    caret_point_.y = line.ptLine.y;
   }
 }
 
 CPVT_WordPlace CPWL_EditImpl::WordIndexToWordPlace(int32_t index) const {
-  if (m_pVT->IsValid())
-    return m_pVT->WordIndexToWordPlace(index);
+  if (vt_->IsValid()) {
+    return vt_->WordIndexToWordPlace(index);
+  }
 
   return CPVT_WordPlace();
 }
 
 bool CPWL_EditImpl::IsTextFull() const {
-  int32_t nTotalWords = m_pVT->GetTotalWords();
-  int32_t nLimitChar = m_pVT->GetLimitChar();
-  int32_t nCharArray = m_pVT->GetCharArray();
+  int32_t nTotalWords = vt_->GetTotalWords();
+  int32_t nLimitChar = vt_->GetLimitChar();
+  int32_t nCharArray = vt_->GetCharArray();
 
   return IsTextOverflow() || (nLimitChar > 0 && nTotalWords >= nLimitChar) ||
          (nCharArray > 0 && nTotalWords >= nCharArray);
 }
 
 bool CPWL_EditImpl::IsTextOverflow() const {
-  if (!m_bEnableScroll && !m_bEnableOverflow) {
-    CFX_FloatRect rcPlate = m_pVT->GetPlateRect();
-    CFX_FloatRect rcContent = m_pVT->GetContentRect();
+  if (!enable_scroll_ && !enable_overflow_) {
+    CFX_FloatRect rcPlate = vt_->GetPlateRect();
+    CFX_FloatRect rcContent = vt_->GetContentRect();
 
-    if (m_pVT->IsMultiLine() && GetTotalLines() > 1 &&
+    if (vt_->IsMultiLine() && GetTotalLines() > 1 &&
         FXSYS_IsFloatBigger(rcContent.Height(), rcPlate.Height())) {
       return true;
     }
 
-    if (FXSYS_IsFloatBigger(rcContent.Width(), rcPlate.Width()))
+    if (FXSYS_IsFloatBigger(rcContent.Width(), rcPlate.Width())) {
       return true;
+    }
   }
 
   return false;
 }
 
 bool CPWL_EditImpl::CanUndo() const {
-  if (m_bEnableUndo) {
-    return m_Undo.CanUndo();
+  if (enable_undo_) {
+    return undo_.CanUndo();
   }
 
   return false;
 }
 
 bool CPWL_EditImpl::CanRedo() const {
-  if (m_bEnableUndo) {
-    return m_Undo.CanRedo();
+  if (enable_undo_) {
+    return undo_.CanRedo();
   }
 
   return false;
 }
 
+void CPWL_EditImpl::SetMaxUndoItemsForTest(size_t items) {
+  undo_.SetMaxUndoItemsForTest(items);
+}
+
 void CPWL_EditImpl::EnableRefresh(bool bRefresh) {
-  m_bEnableRefresh = bRefresh;
+  enable_refresh_ = bRefresh;
 }
 
 void CPWL_EditImpl::EnableUndo(bool bUndo) {
-  m_bEnableUndo = bUndo;
+  enable_undo_ = bUndo;
 }
 
 CPVT_WordPlace CPWL_EditImpl::DoInsertText(const CPVT_WordPlace& place,
                                            const WideString& sText,
                                            FX_Charset charset) {
-  if (!m_pVT->IsValid())
+  if (!vt_->IsValid()) {
     return place;
+  }
 
   CPVT_WordPlace wp = place;
   for (size_t i = 0; i < sText.GetLength(); ++i) {
     uint16_t word = sText[i];
     switch (word) {
       case '\r':
-        wp = m_pVT->InsertSection(wp);
-        if (i + 1 < sText.GetLength() && sText[i + 1] == '\n')
+        wp = vt_->InsertSection(wp);
+        if (i + 1 < sText.GetLength() && sText[i + 1] == '\n') {
           i++;
+        }
         break;
       case '\n':
-        wp = m_pVT->InsertSection(wp);
+        wp = vt_->InsertSection(wp);
         break;
       case '\t':
         word = ' ';
         [[fallthrough]];
       default:
-        wp = m_pVT->InsertWord(wp, word, GetCharSetFromUnicode(word, charset));
+        wp = vt_->InsertWord(wp, word, GetCharSetFromUnicode(word, charset));
         break;
     }
   }
@@ -1915,23 +2060,25 @@ CPVT_WordPlace CPWL_EditImpl::DoInsertText(const CPVT_WordPlace& place,
 
 FX_Charset CPWL_EditImpl::GetCharSetFromUnicode(uint16_t word,
                                                 FX_Charset nOldCharset) {
-  if (IPVT_FontMap* pFontMap = GetFontMap())
-    return pFontMap->CharSetFromUnicode(word, nOldCharset);
+  if (IPVT_FontMap* font_map = GetFontMap()) {
+    return font_map->CharSetFromUnicode(word, nOldCharset);
+  }
   return nOldCharset;
 }
 
 void CPWL_EditImpl::AddEditUndoItem(
     std::unique_ptr<UndoItemIface> pEditUndoItem) {
-  m_Undo.AddItem(std::move(pEditUndoItem));
+  undo_.AddItem(std::move(pEditUndoItem));
 }
 
 ByteString CPWL_EditImpl::GetPDFWordString(int32_t nFontIndex,
                                            uint16_t Word,
                                            uint16_t SubWord) {
-  IPVT_FontMap* pFontMap = GetFontMap();
-  RetainPtr<CPDF_Font> pPDFFont = pFontMap->GetPDFFont(nFontIndex);
-  if (!pPDFFont)
+  IPVT_FontMap* font_map = GetFontMap();
+  RetainPtr<CPDF_Font> pPDFFont = font_map->GetPDFFont(nFontIndex);
+  if (!pPDFFont) {
     return ByteString();
+  }
 
   ByteString sWord;
   if (SubWord > 0) {
@@ -1939,7 +2086,7 @@ ByteString CPWL_EditImpl::GetPDFWordString(int32_t nFontIndex,
   } else {
     uint32_t dwCharCode = pPDFFont->IsUnicodeCompatible()
                               ? pPDFFont->CharCodeFromUnicode(Word)
-                              : pFontMap->CharCodeFromUnicode(nFontIndex, Word);
+                              : font_map->CharCodeFromUnicode(nFontIndex, Word);
     if (dwCharCode > 0) {
       pPDFFont->AppendChar(&sWord, dwCharCode);
       return sWord;

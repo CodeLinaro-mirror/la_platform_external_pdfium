@@ -15,13 +15,15 @@
 // 2. An attempt to delete an unowned ptr will fail to compile rather
 //    than silently succeeding, since it is a class and not a raw pointer.
 //
-// 3. When built using the memory tool ASAN, the class provides a destructor
-//    which checks that the object being pointed to is still alive.
+// 3. It is initialized to nullptr by default.
 //
-// 4. When built against PartitionAlloc's BRP feature, it provides the same
+// When implemented via PartitionAlloc, additional properties apply.
+//
+// 4. When built using one of the dangling pointer detectors, the class
+//    detects that the object being pointed to remains alive.
+//
+// 5. When built against PartitionAlloc's BRP feature, it provides the same
 //    UaF protections as base::raw_ptr<T>
-//
-// 5. It is initialized to nullptr by default.
 //
 // Hence, when using UnownedPtr, no dangling pointers are ever permitted,
 // even if they are not de-referenced after becoming dangling. The style of
@@ -29,55 +31,46 @@
 // UnownedPtr must be strictly less than the object to which it points.
 //
 // The same checks are also performed at assignment time to prove that the
-// old value was not a dangling pointer, either.
+// old value was not a dangling pointer.
 //
-// The array indexing operation [] is not supported on an unowned ptr,
+// The array indexing operator[] is not supported on an unowned ptr,
 // because an unowned ptr expresses a one to one relationship with some
 // other heap object. Use pdfium::span<> for the cases where indexing
 // into an unowned array is desired, which performs the same checks.
 
 #include "build/build_config.h"
+#include "core/fxcrt/compiler_specific.h"
 
 #if defined(PDF_USE_PARTITION_ALLOC)
-#include "base/allocator/partition_allocator/partition_alloc_buildflags.h"
+#include "partition_alloc/buildflags.h"
+#include "partition_alloc/pointers/raw_ptr.h"
 
-// Can only use base::raw_ptr<> impls that force nullptr initialization.
-#if BUILDFLAG(ENABLE_BACKUP_REF_PTR_SUPPORT) || BUILDFLAG(USE_ASAN_UNOWNED_PTR)
-#define UNOWNED_PTR_IS_BASE_RAW_PTR
+#if !PA_BUILDFLAG(USE_PARTITION_ALLOC)
+#error "pdf_use_partition_alloc=true requires use_partition_alloc=true"
 #endif
 
-#if BUILDFLAG(ENABLE_DANGLING_RAW_PTR_CHECKS) || BUILDFLAG(USE_ASAN_UNOWNED_PTR)
+#if PA_BUILDFLAG(ENABLE_DANGLING_RAW_PTR_CHECKS) || \
+    PA_BUILDFLAG(USE_RAW_PTR_ASAN_UNOWNED_IMPL)
 #define UNOWNED_PTR_DANGLING_CHECKS
 #endif
-#endif  // PDF_USE_PARTITION_ALLOC
 
-#if defined(UNOWNED_PTR_IS_BASE_RAW_PTR)
-#include "base/allocator/partition_allocator/pointers/raw_ptr.h"
+static_assert(raw_ptr<int>::kZeroOnConstruct, "Unsafe build arguments");
+static_assert(raw_ptr<int>::kZeroOnMove, "Unsafe build arguments");
 
 template <typename T>
 using UnownedPtr = raw_ptr<T>;
 
-#else  // UNOWNED_PTR_IS_BASE_RAW_PTR
+#else  // defined(PDF_USE_PARTITION_ALLOC)
 
+#include <compare>
 #include <cstddef>
 #include <functional>
+#include <iterator>
+#include <memory>
 #include <type_traits>
 #include <utility>
 
 #include "core/fxcrt/unowned_ptr_exclusion.h"
-#include "third_party/base/compiler_specific.h"
-
-#if defined(ADDRESS_SANITIZER)
-#include <cstdint>
-#define UNOWNED_PTR_DANGLING_CHECKS
-#endif
-
-namespace pdfium {
-
-template <typename T>
-class span;
-
-}  // namespace pdfium
 
 namespace fxcrt {
 
@@ -86,140 +79,220 @@ class TRIVIAL_ABI GSL_POINTER UnownedPtr {
  public:
   constexpr UnownedPtr() noexcept = default;
 
-  // Deliberately implicit to allow returning nullptrs.
+  // Deliberately implicit to allow initialzing with nullptrs.
   // NOLINTNEXTLINE(runtime/explicit)
   constexpr UnownedPtr(std::nullptr_t ptr) {}
 
-  explicit constexpr UnownedPtr(T* pObj) noexcept : m_pObj(pObj) {}
+  // Deliberately implicit to allow initialzing with raw pointers.
+  // NOLINTNEXTLINE(runtime/explicit)
+  constexpr UnownedPtr(T* pObj) noexcept : obj_(pObj) {}
 
   // Copy-construct an UnownedPtr.
   // Required in addition to copy conversion constructor below.
-  constexpr UnownedPtr(const UnownedPtr& that) noexcept
-      : m_pObj(static_cast<T*>(that)) {}
+  constexpr UnownedPtr(const UnownedPtr& that) noexcept = default;
 
   // Move-construct an UnownedPtr. After construction, |that| will be NULL.
   // Required in addition to move conversion constructor below.
   constexpr UnownedPtr(UnownedPtr&& that) noexcept
-      : m_pObj(that.ExtractAsDangling()) {}
+      : obj_(that.ExtractAsDangling()) {}
 
   // Copy-conversion constructor.
-  template <class U,
-            typename = typename std::enable_if<
-                std::is_convertible<U*, T*>::value>::type>
-  UnownedPtr(const UnownedPtr<U>& that) : UnownedPtr(static_cast<U*>(that)) {}
+  template <class U>
+    requires(std::is_convertible_v<U*, T*>)
+  UnownedPtr(const UnownedPtr<U>& that) : obj_(static_cast<U*>(that)) {}
 
   // Move-conversion constructor.
-  template <class U,
-            typename = typename std::enable_if<
-                std::is_convertible<U*, T*>::value>::type>
-  UnownedPtr(UnownedPtr<U>&& that) noexcept {
-    Reset(that.ExtractAsDangling());
-  }
+  template <class U>
+    requires(std::is_convertible_v<U*, T*>)
+  UnownedPtr(UnownedPtr<U>&& that) noexcept : obj_(that.ExtractAsDangling()) {}
 
   // Assign an UnownedPtr from nullptr.
   UnownedPtr& operator=(std::nullptr_t) noexcept {
-    Reset();
+    obj_ = nullptr;
     return *this;
   }
 
   // Assign an UnownedPtr from a raw ptr.
   UnownedPtr& operator=(T* that) noexcept {
-    Reset(that);
+    obj_ = that;
     return *this;
   }
 
   // Copy-assign an UnownedPtr.
   // Required in addition to copy conversion assignment below.
-  UnownedPtr& operator=(const UnownedPtr& that) noexcept {
-    if (*this != that)
-      Reset(static_cast<T*>(that));
-    return *this;
-  }
+  UnownedPtr& operator=(const UnownedPtr& that) noexcept = default;
 
   // Move-assign an UnownedPtr. After assignment, |that| will be NULL.
   // Required in addition to move conversion assignment below.
   UnownedPtr& operator=(UnownedPtr&& that) noexcept {
-    if (*this != that)
-      Reset(that.ExtractAsDangling());
+    if (*this != that) {
+      obj_ = that.ExtractAsDangling();
+    }
     return *this;
   }
 
   // Copy-convert assignment.
-  template <class U,
-            typename = typename std::enable_if<
-                std::is_convertible<U*, T*>::value>::type>
+  template <class U>
+    requires(std::is_convertible_v<U*, T*>)
   UnownedPtr& operator=(const UnownedPtr<U>& that) noexcept {
-    if (*this != that)
-      Reset(that);
+    if (*this != that) {
+      obj_ = static_cast<U*>(that);
+    }
     return *this;
   }
 
   // Move-convert assignment. After assignment, |that| will be NULL.
-  template <class U,
-            typename = typename std::enable_if<
-                std::is_convertible<U*, T*>::value>::type>
+  template <class U>
+    requires(std::is_convertible_v<U*, T*>)
   UnownedPtr& operator=(UnownedPtr<U>&& that) noexcept {
-    if (*this != that)
-      Reset(that.ExtractAsDangling());
+    if (*this != that) {
+      obj_ = that.ExtractAsDangling();
+    }
     return *this;
   }
 
-  ~UnownedPtr() {
-    ProbeForLowSeverityLifetimeIssue();
-    m_pObj = nullptr;
+  ~UnownedPtr() { obj_ = nullptr; }
+
+  friend inline constexpr bool operator==(const UnownedPtr& lhs,
+                                          std::nullptr_t rhs) {
+    return !lhs.obj_;
+  }
+  friend inline constexpr bool operator==(const UnownedPtr& lhs, T* rhs) {
+    return lhs.obj_ == rhs;
+  }
+  friend inline constexpr bool operator==(T* lhs, const UnownedPtr& rhs) {
+    return lhs == rhs.obj_;
   }
 
-  bool operator==(std::nullptr_t ptr) const { return m_pObj == nullptr; }
-  bool operator==(const UnownedPtr& that) const {
-    return m_pObj == static_cast<T*>(that);
+  friend inline constexpr auto operator<=>(const UnownedPtr& lhs, T* rhs) {
+    return lhs.obj_ <=> rhs;
   }
-  bool operator<(const UnownedPtr& that) const {
-    return std::less<T*>()(m_pObj, static_cast<T*>(that));
-  }
-
-  operator T*() const noexcept { return m_pObj; }
-  T* get() const noexcept { return m_pObj; }
-
-  T* ExtractAsDangling() {
-    ProbeForLowSeverityLifetimeIssue();
-    T* pTemp = nullptr;
-    std::swap(pTemp, m_pObj);
-    return pTemp;
+  friend inline constexpr auto operator<=>(T* lhs, const UnownedPtr& rhs) {
+    return lhs <=> rhs.obj_;
   }
 
-  explicit operator bool() const { return !!m_pObj; }
-  T& operator*() const { return *m_pObj; }
-  T* operator->() const { return m_pObj; }
+  operator T*() const noexcept { return obj_; }
+  T* get() const noexcept { return obj_; }
+
+  T* ExtractAsDangling() { return std::exchange(obj_, nullptr); }
+  void ClearAndDelete() { delete std::exchange(obj_, nullptr); }
+
+  explicit operator bool() const { return !!obj_; }
+  T& operator*() const { return *obj_; }
+  T* operator->() const { return obj_; }
 
  private:
-  friend class pdfium::span<T>;
-
-  void Reset(T* obj = nullptr) {
-    ProbeForLowSeverityLifetimeIssue();
-    m_pObj = obj;
-  }
-
-  inline void ProbeForLowSeverityLifetimeIssue() {
-#if defined(ADDRESS_SANITIZER)
-    if (m_pObj)
-      reinterpret_cast<const volatile uint8_t*>(m_pObj)[0];
-#endif
-  }
-
-  inline void ReleaseBadPointer() {
-#if defined(ADDRESS_SANITIZER)
-    m_pObj = nullptr;
-#endif
-  }
-
-  UNOWNED_PTR_EXCLUSION T* m_pObj = nullptr;
+  UNOWNED_PTR_EXCLUSION T* obj_ = nullptr;
 };
+
+template <typename T>
+inline constexpr bool operator==(const UnownedPtr<T>& lhs,
+                                 const UnownedPtr<T>& rhs) {
+  return lhs.get() == rhs.get();
+}
+template <typename T>
+inline constexpr auto operator<=>(const UnownedPtr<T>& lhs,
+                                  const UnownedPtr<T>& rhs) {
+  return lhs.get() <=> rhs.get();
+}
 
 }  // namespace fxcrt
 
 using fxcrt::UnownedPtr;
 
-#endif  // defined(UNOWNED_PTR_IS_BASE_RAW_PTR)
+namespace std {
+
+// Override so set/map lookups do not create extra UnownedPtr. This also allows
+// dangling pointers to be used for lookup.
+template <typename T>
+struct less<UnownedPtr<T>> {
+  using Impl = typename UnownedPtr<T>::Impl;
+  using is_transparent = void;
+
+  bool operator()(const UnownedPtr<T>& lhs, const UnownedPtr<T>& rhs) const {
+    Impl::IncrementLessCountForTest();
+    return lhs < rhs;
+  }
+
+  bool operator()(T* lhs, const UnownedPtr<T>& rhs) const {
+    Impl::IncrementLessCountForTest();
+    return lhs < rhs;
+  }
+
+  bool operator()(const UnownedPtr<T>& lhs, T* rhs) const {
+    Impl::IncrementLessCountForTest();
+    return lhs < rhs;
+  }
+};
+
+template <typename T>
+struct hash<UnownedPtr<T>> {
+  typedef UnownedPtr<T> argument_type;
+  typedef std::size_t result_type;
+  result_type operator()(argument_type const& ptr) const {
+    return hash<T*>()(ptr.get());
+  }
+};
+
+// Define for cases where UnownedPtr<T> holds a pointer to an array of type T.
+// This is consistent with definition of std::iterator_traits<T*>.
+// Algorithms like std::binary_search need that.
+template <typename T>
+struct iterator_traits<UnownedPtr<T>> {
+  using difference_type = ptrdiff_t;
+  using value_type = std::remove_cv_t<T>;
+  using pointer = T*;
+  using reference = T&;
+  using iterator_category = std::random_access_iterator_tag;
+};
+
+// Specialize std::pointer_traits. The latter is required to obtain the
+// underlying raw pointer in the std::to_address(pointer) overload.
+// Implementing the pointer_traits is the standard blessed way to customize
+// `std::to_address(pointer)` in C++20 [3].
+//
+// [1] https://wg21.link/pointer.traits.optmem
+template <typename T>
+struct pointer_traits<UnownedPtr<T>> {
+  using pointer = UnownedPtr<T>;
+  using element_type = T;
+  using difference_type = ptrdiff_t;
+
+  template <typename U>
+  using rebind = UnownedPtr<U>;
+
+  static constexpr pointer pointer_to(element_type& r) noexcept {
+    return pointer(&r);
+  }
+
+  static constexpr element_type* to_address(pointer p) noexcept {
+    return p.get();
+  }
+};
+
+// Mark `UnownedPtr<T>` and `T*` as having a common reference type (the type to
+// which both can be converted or bound) of `T*`. This makes them satisfy
+// `std::equality_comparable`, which allows usage like:
+// ```
+//   std::vector<UnownedPtr<T>> v;
+//   T* e;
+//   auto it = std::ranges::find(v, e);
+// ```
+// Without this, the `find()` call above would fail to compile with a cryptic
+// error about being unable to invoke `std::ranges::equal_to()`.
+template <typename T>
+struct common_type<fxcrt::UnownedPtr<T>, T*> {
+  using type = T*;
+};
+
+template <typename T>
+struct common_type<T*, fxcrt::UnownedPtr<T>> {
+  using type = T*;
+};
+
+}  // namespace std
+
+#endif  // defined(PDF_USE_PARTITION_ALLOC)
 
 namespace pdfium {
 

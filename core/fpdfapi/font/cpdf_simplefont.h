@@ -15,44 +15,35 @@
 #include "core/fpdfapi/font/cpdf_fontencoding.h"
 #include "core/fxcrt/fx_string.h"
 
+// 8-bit fonts, supporting at most 256 characters mapped via /Encoding.
+// See ISO 32000-1:2008, section 9.6
 class CPDF_SimpleFont : public CPDF_Font {
  public:
   ~CPDF_SimpleFont() override;
 
   // CPDF_Font
-  int GetCharWidthF(uint32_t charcode) override;
-  FX_RECT GetCharBBox(uint32_t charcode) override;
-  int GlyphFromCharCode(uint32_t charcode, bool* pVertGlyph) override;
   bool IsUnicodeCompatible() const override;
+  int GlyphFromCharCode(uint32_t charcode, bool* pVertGlyph) override;
   WideString UnicodeFromCharCode(uint32_t charcode) const override;
   uint32_t CharCodeFromUnicode(wchar_t Unicode) const override;
 
-  const CPDF_FontEncoding* GetEncoding() const { return &m_Encoding; }
+  const CPDF_FontEncoding* GetEncoding() const { return &encoding_; }
 
-  bool HasFontWidths() const override;
+  static constexpr char kNotDef[] = ".notdef";
+  static constexpr char kSpace[] = "space";
 
  protected:
   static constexpr size_t kInternalTableSize = 256;
 
-  CPDF_SimpleFont(CPDF_Document* pDocument,
-                  RetainPtr<CPDF_Dictionary> pFontDict);
+  CPDF_SimpleFont(CPDF_Document* document,
+                  RetainPtr<CPDF_Dictionary> font_dict);
 
-  virtual void LoadGlyphMap() = 0;
-
-  bool LoadCommon();
-  void LoadSubstFont();
-  void LoadCharMetrics(int charcode);
-  void LoadCharWidths(const CPDF_Dictionary* font_desc);
   void LoadDifferences(const CPDF_Dictionary* encoding);
   void LoadPDFEncoding(bool bEmbedded, bool bTrueType);
 
-  CPDF_FontEncoding m_Encoding{FontEncoding::kBuiltin};
-  FontEncoding m_BaseEncoding = FontEncoding::kBuiltin;
-  bool m_bUseFontWidth = false;
-  std::vector<ByteString> m_CharNames;
-  uint16_t m_GlyphIndex[kInternalTableSize];
-  uint16_t m_CharWidth[kInternalTableSize];
-  FX_RECT m_CharBBox[kInternalTableSize];
+  CPDF_FontEncoding encoding_{FontEncoding::kBuiltin};
+  FontEncoding base_encoding_ = FontEncoding::kBuiltin;
+  std::vector<ByteString> char_names_;
 };
 
 #endif  // CORE_FPDFAPI_FONT_CPDF_SIMPLEFONT_H_

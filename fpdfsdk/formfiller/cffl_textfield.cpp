@@ -11,15 +11,16 @@
 #include "constants/ascii.h"
 #include "constants/form_flags.h"
 #include "core/fpdfdoc/cpdf_bafontmap.h"
+#include "core/fxcrt/cfx_bidi_resolver.h"
+#include "core/fxcrt/check.h"
 #include "fpdfsdk/cpdfsdk_widget.h"
 #include "fpdfsdk/formfiller/cffl_perwindowdata.h"
 #include "fpdfsdk/pwl/cpwl_edit.h"
 #include "public/fpdf_fwlevent.h"
-#include "third_party/base/check.h"
 
 namespace {
 
-// PDF 1.7 spec, Table 8.25
+// ISO 32000-1:2008 spec, table 174.
 enum Alignment {
   kLeft = 0,
   kCenter = 1,
@@ -33,7 +34,7 @@ CFFL_TextField::CFFL_TextField(CFFL_InteractiveFormFiller* pFormFiller,
     : CFFL_TextObject(pFormFiller, pWidget) {}
 
 CFFL_TextField::~CFFL_TextField() {
-  // See comment in cffl_formfiller.h.
+  // See comment in cffl_formfield.h.
   // The font map should be stored somewhere more appropriate so it will live
   // until the PWL_Edit is done with it. pdfium:566
   DestroyWindows();
@@ -41,41 +42,49 @@ CFFL_TextField::~CFFL_TextField() {
 
 CPWL_Wnd::CreateParams CFFL_TextField::GetCreateParam() {
   CPWL_Wnd::CreateParams cp = CFFL_TextObject::GetCreateParam();
-  int nFlags = m_pWidget->GetFieldFlags();
-  if (nFlags & pdfium::form_flags::kTextPassword)
-    cp.dwFlags |= PES_PASSWORD;
+  int nFlags = widget_->GetFieldFlags();
+  if (nFlags & pdfium::form_flags::kTextPassword) {
+    cp.dwFlags |= CPWL_Wnd::Styles::kEditPassword;
+  }
 
   if (nFlags & pdfium::form_flags::kTextMultiline) {
-    cp.dwFlags |= PES_MULTILINE | PES_AUTORETURN | PES_TOP;
-    if (!(nFlags & pdfium::form_flags::kTextDoNotScroll))
-      cp.dwFlags |= PWS_VSCROLL | PES_AUTOSCROLL;
+    cp.dwFlags |=
+        {CPWL_Wnd::Styles::kEditMultiline, CPWL_Wnd::Styles::kEditAutoReturn,
+         CPWL_Wnd::Styles::kEditTop};
+    if (!(nFlags & pdfium::form_flags::kTextDoNotScroll)) {
+      cp.dwFlags |=
+          {CPWL_Wnd::Styles::kWindowVScroll, CPWL_Wnd::Styles::kEditAutoScroll};
+    }
   } else {
-    cp.dwFlags |= PES_CENTER;
-    if (!(nFlags & pdfium::form_flags::kTextDoNotScroll))
-      cp.dwFlags |= PES_AUTOSCROLL;
+    cp.dwFlags |= CPWL_Wnd::Styles::kEditCenter;
+    if (!(nFlags & pdfium::form_flags::kTextDoNotScroll)) {
+      cp.dwFlags |= CPWL_Wnd::Styles::kEditAutoScroll;
+    }
   }
 
-  if (nFlags & pdfium::form_flags::kTextComb)
-    cp.dwFlags |= PES_CHARARRAY;
+  if (nFlags & pdfium::form_flags::kTextComb) {
+    cp.dwFlags |= CPWL_Wnd::Styles::kEditCharArray;
+  }
 
-  if (nFlags & pdfium::form_flags::kTextRichText)
-    cp.dwFlags |= PES_RICH;
+  if (nFlags & pdfium::form_flags::kTextRichText) {
+    cp.dwFlags |= CPWL_Wnd::Styles::kEditRich;
+  }
 
-  cp.dwFlags |= PES_UNDO;
+  cp.dwFlags |= CPWL_Wnd::Styles::kEditUndo;
 
-  switch (m_pWidget->GetAlignment()) {
+  switch (widget_->GetAlignment()) {
     default:
     case kLeft:
-      cp.dwFlags |= PES_LEFT;
+      cp.dwFlags |= CPWL_Wnd::Styles::kEditLeft;
       break;
     case kCenter:
-      cp.dwFlags |= PES_MIDDLE;
+      cp.dwFlags |= CPWL_Wnd::Styles::kEditMiddle;
       break;
     case kRight:
-      cp.dwFlags |= PES_RIGHT;
+      cp.dwFlags |= CPWL_Wnd::Styles::kEditRight;
       break;
   }
-  cp.pFontMap = GetOrCreateFontMap();
+  cp.font_map = GetOrCreateFontMap();
   return cp;
 }
 
@@ -86,18 +95,19 @@ std::unique_ptr<CPWL_Wnd> CFFL_TextField::NewPWLWindow(
   auto pWnd = std::make_unique<CPWL_Edit>(cp, std::move(pAttachedData));
   pWnd->Realize();
 
-  int32_t nMaxLen = m_pWidget->GetMaxLen();
-  WideString swValue = m_pWidget->GetValue();
+  int32_t nMaxLen = widget_->GetMaxLen();
+  WideString swValue = widget_->GetValue();
   if (nMaxLen > 0) {
-    if (pWnd->HasFlag(PES_CHARARRAY)) {
+    if (pWnd->HasFlag(CPWL_Wnd::Styles::kEditCharArray)) {
       pWnd->SetCharArray(nMaxLen);
       pWnd->SetAlignFormatVerticalCenter();
     } else {
       pWnd->SetLimitChar(nMaxLen);
     }
   }
+  pWnd->SetTextDirection(widget_->GetTextDirection());
   pWnd->SetText(swValue);
-  return std::move(pWnd);
+  return pWnd;
 }
 
 bool CFFL_TextField::OnChar(CPDFSDK_Widget* pWidget,
@@ -105,22 +115,25 @@ bool CFFL_TextField::OnChar(CPDFSDK_Widget* pWidget,
                             Mask<FWL_EVENTFLAG> nFlags) {
   switch (nChar) {
     case pdfium::ascii::kReturn: {
-      if (m_pWidget->GetFieldFlags() & pdfium::form_flags::kTextMultiline)
-        break;
-
-      CPDFSDK_PageView* pPageView = GetCurPageView();
-      DCHECK(pPageView);
-      m_bValid = !m_bValid;
-      m_pFormFiller->Invalidate(pWidget->GetPage(),
-                                pWidget->GetRect().GetOuterRect());
-      if (m_bValid) {
-        if (CPWL_Wnd* pWnd = CreateOrUpdatePWLWindow(pPageView))
-          pWnd->SetFocus();
+      if (widget_->GetFieldFlags() & pdfium::form_flags::kTextMultiline) {
         break;
       }
 
-      if (!CommitData(pPageView, nFlags))
+      CPDFSDK_PageView* pPageView = GetCurPageView();
+      DCHECK(pPageView);
+      valid_ = !valid_;
+      form_filler_->Invalidate(pWidget->GetPage(),
+                               pWidget->GetRect().GetOuterRect());
+      if (valid_) {
+        if (CPWL_Wnd* pWnd = CreateOrUpdatePWLWindow(pPageView)) {
+          pWnd->SetFocus();
+        }
+        break;
+      }
+
+      if (!CommitData(pPageView, nFlags)) {
         return false;
+      }
 
       DestroyPWLWindow(pPageView);
       return true;
@@ -138,34 +151,34 @@ bool CFFL_TextField::OnChar(CPDFSDK_Widget* pWidget,
 
 bool CFFL_TextField::IsDataChanged(const CPDFSDK_PageView* pPageView) {
   CPWL_Edit* pEdit = GetPWLEdit(pPageView);
-  return pEdit && pEdit->GetText() != m_pWidget->GetValue();
+  return pEdit && pEdit->GetText() != widget_->GetValue();
 }
 
 void CFFL_TextField::SaveData(const CPDFSDK_PageView* pPageView) {
-  ObservedPtr<CPWL_Edit> observed_edit(GetPWLEdit(pPageView));
+  ObservedPtr<CFFL_TextField> observed_this(this);
+  ObservedPtr<CPWL_Edit> observed_edit(observed_this->GetPWLEdit(pPageView));
   if (!observed_edit) {
     return;
   }
-  WideString sOldValue = m_pWidget->GetValue();
+  WideString sOldValue = observed_this->widget_->GetValue();
   if (!observed_edit) {
     return;
   }
   WideString sNewValue = observed_edit->GetText();
-  ObservedPtr<CPDFSDK_Widget> observed_widget(m_pWidget);
-  ObservedPtr<CFFL_TextField> observed_this(this);
-  m_pWidget->SetValue(sNewValue);
+  ObservedPtr<CPDFSDK_Widget> observed_widget(observed_this->widget_);
+  observed_widget->SetValue(sNewValue);
   if (!observed_widget) {
     return;
   }
-  m_pWidget->ResetFieldAppearance();
+  observed_widget->ResetFieldAppearance();
   if (!observed_widget) {
     return;
   }
-  m_pWidget->UpdateField();
+  observed_widget->UpdateField();
   if (!observed_widget || !observed_this) {
     return;
   }
-  SetChangeMark();
+  observed_this->SetChangeMark();
 }
 
 void CFFL_TextField::GetActionData(const CPDFSDK_PageView* pPageView,
@@ -189,7 +202,7 @@ void CFFL_TextField::GetActionData(const CPDFSDK_PageView* pPageView,
       break;
     case CPDF_AAction::kLoseFocus:
     case CPDF_AAction::kGetFocus:
-      fa.sValue = m_pWidget->GetValue();
+      fa.sValue = widget_->GetValue();
       break;
     default:
       break;
@@ -214,21 +227,23 @@ void CFFL_TextField::SetActionData(const CPDFSDK_PageView* pPageView,
 
 void CFFL_TextField::SavePWLWindowState(const CPDFSDK_PageView* pPageView) {
   CPWL_Edit* pWnd = GetPWLEdit(pPageView);
-  if (!pWnd)
+  if (!pWnd) {
     return;
+  }
 
-  std::tie(m_State.nStart, m_State.nEnd) = pWnd->GetSelection();
-  m_State.sValue = pWnd->GetText();
+  std::tie(state_.nStart, state_.nEnd) = pWnd->GetSelection();
+  state_.sValue = pWnd->GetText();
 }
 
 void CFFL_TextField::RecreatePWLWindowFromSavedState(
     const CPDFSDK_PageView* pPageView) {
   CPWL_Edit* pWnd = CreateOrUpdatePWLEdit(pPageView);
-  if (!pWnd)
+  if (!pWnd) {
     return;
+  }
 
-  pWnd->SetText(m_State.sValue);
-  pWnd->SetSelection(m_State.nStart, m_State.nEnd);
+  pWnd->SetText(state_.sValue);
+  pWnd->SetSelection(state_.nStart, state_.nEnd);
 }
 
 #ifdef PDF_ENABLE_XFA
@@ -241,7 +256,7 @@ bool CFFL_TextField::IsFieldFull(const CPDFSDK_PageView* pPageView) {
 void CFFL_TextField::OnSetFocusForEdit(CPWL_Edit* pEdit) {
   pEdit->SetCharSet(FX_Charset::kChineseSimplified);
   pEdit->SetReadyToInput();
-  m_pFormFiller->OnSetFieldInputFocus(pEdit->GetText());
+  form_filler_->OnSetFieldInputFocus(pEdit->GetText());
 }
 
 CPWL_Edit* CFFL_TextField::GetPWLEdit(const CPDFSDK_PageView* pPageView) const {

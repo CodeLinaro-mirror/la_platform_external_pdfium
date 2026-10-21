@@ -11,6 +11,7 @@
 
 #include "core/fpdfdoc/cpdf_annot.h"
 #include "core/fxcrt/fx_coordinates.h"
+#include "core/fxcrt/span.h"
 #include "core/fxcrt/unowned_ptr.h"
 
 class CPDFSDK_Annot;
@@ -29,21 +30,21 @@ class CPDFSDK_AnnotIterator {
   CPDFSDK_Annot* GetPrevAnnot(CPDFSDK_Annot* pAnnot);
 
  private:
-  enum TabOrder : uint8_t { kStructure = 0, kRow, kColumn };
+  enum class TabOrder : uint8_t { kStructure = 0, kRow, kColumn };
 
   static TabOrder GetTabOrder(CPDFSDK_PageView* pPageView);
 
   void GenerateResults();
   void CollectAnnots(std::vector<UnownedPtr<CPDFSDK_Annot>>* pArray);
-  CFX_FloatRect AddToAnnotsList(std::vector<UnownedPtr<CPDFSDK_Annot>>* sa,
+  CFX_FloatRect AddToAnnotsList(std::vector<UnownedPtr<CPDFSDK_Annot>>& sa,
                                 size_t idx);
-  void AddSelectedToAnnots(std::vector<UnownedPtr<CPDFSDK_Annot>>* sa,
-                           std::vector<size_t>* aSelect);
+  void AddSelectedToAnnots(std::vector<UnownedPtr<CPDFSDK_Annot>>& sa,
+                           pdfium::span<const size_t> aSelect);
 
-  UnownedPtr<CPDFSDK_PageView> const m_pPageView;
-  const std::vector<CPDF_Annot::Subtype> m_subtypes;
-  const TabOrder m_eTabOrder;
-  std::vector<UnownedPtr<CPDFSDK_Annot>> m_Annots;
+  UnownedPtr<CPDFSDK_PageView> const page_view_;
+  const std::vector<CPDF_Annot::Subtype> subtypes_;
+  const TabOrder tab_order_;
+  std::vector<UnownedPtr<CPDFSDK_Annot>> annots_;
 };
 
 #endif  // FPDFSDK_CPDFSDK_ANNOTITERATOR_H_

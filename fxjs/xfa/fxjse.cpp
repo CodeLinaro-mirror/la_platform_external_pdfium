@@ -8,23 +8,23 @@
 
 #include "fxjs/fxv8.h"
 #include "fxjs/xfa/cfxjse_context.h"
+#include "fxjs/xfa/cfxjse_isolatetracker.h"
 #include "v8/include/v8-isolate.h"
 #include "v8/include/v8-object.h"
 #include "v8/include/v8-template.h"
 
-namespace pdfium {
-namespace fxjse {
+namespace pdfium::fxjse {
 
 const char kFuncTag[] = "function descriptor tag";
 const char kClassTag[] = "class descriptor tag";
 
-}  // namespace fxjse
-}  // namespace pdfium
+}  // namespace pdfium::fxjse
 
 // static
 CFXJSE_HostObject* CFXJSE_HostObject::FromV8(v8::Local<v8::Value> arg) {
-  if (!fxv8::IsObject(arg))
+  if (!fxv8::IsObject(arg)) {
     return nullptr;
+  }
 
   return FXJSE_RetrieveObjectBinding(arg.As<v8::Object>());
 }
@@ -50,4 +50,12 @@ v8::Local<v8::Object> CFXJSE_HostObject::NewBoundV8Object(
           .ToLocalChecked();
   FXJSE_UpdateObjectBinding(hObject, this);
   return hObject;
+}
+
+void FXJSE_ThrowMessage(v8::Isolate* pIsolate, ByteStringView utf8Message) {
+  DCHECK(pIsolate);
+  CFXJSE_ScopeUtil_IsolateHandleRootContext scope(pIsolate);
+  v8::Local<v8::String> hMessage = fxv8::NewStringHelper(pIsolate, utf8Message);
+  v8::Local<v8::Value> hError = v8::Exception::Error(hMessage);
+  pIsolate->ThrowException(hError);
 }

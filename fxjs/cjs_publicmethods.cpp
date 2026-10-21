@@ -9,9 +9,11 @@
 #include <math.h>
 
 #include <algorithm>
+#include <array>
 #include <iomanip>
 #include <iterator>
 #include <limits>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -21,8 +23,13 @@
 #include "core/fpdfapi/parser/cpdf_stream.h"
 #include "core/fpdfdoc/cpdf_formcontrol.h"
 #include "core/fpdfdoc/cpdf_interactiveform.h"
+#include "core/fxcrt/check.h"
+#include "core/fxcrt/check_op.h"
+#include "core/fxcrt/compiler_specific.h"
 #include "core/fxcrt/fx_extension.h"
 #include "core/fxcrt/fx_string_wrappers.h"
+#include "core/fxcrt/numerics/safe_conversions.h"
+#include "core/fxcrt/span.h"
 #include "core/fxge/cfx_color.h"
 #include "fpdfsdk/cpdfsdk_formfillenvironment.h"
 #include "fpdfsdk/cpdfsdk_interactiveform.h"
@@ -35,9 +42,6 @@
 #include "fxjs/fx_date_helpers.h"
 #include "fxjs/js_define.h"
 #include "fxjs/js_resources.h"
-#include "third_party/abseil-cpp/absl/types/optional.h"
-#include "third_party/base/check.h"
-#include "third_party/base/numerics/safe_conversions.h"
 #include "v8/include/v8-container.h"
 
 // static
@@ -72,23 +76,13 @@ namespace {
 constexpr double kDoubleCorrect = 0.000000000000001;
 #endif
 
-constexpr const wchar_t* kDateFormats[] = {L"m/d",
-                                           L"m/d/yy",
-                                           L"mm/dd/yy",
-                                           L"mm/yy",
-                                           L"d-mmm",
-                                           L"d-mmm-yy",
-                                           L"dd-mmm-yy",
-                                           L"yy-mm-dd",
-                                           L"mmm-yy",
-                                           L"mmmm-yy",
-                                           L"mmm d, yyyy",
-                                           L"mmmm d, yyyy",
-                                           L"m/d/yy h:MM tt",
-                                           L"m/d/yy HH:MM"};
+constexpr std::array<const char*, 14> kDateFormats = {
+    {"m/d", "m/d/yy", "mm/dd/yy", "mm/yy", "d-mmm", "d-mmm-yy", "dd-mmm-yy",
+     "yy-mm-dd", "mmm-yy", "mmmm-yy", "mmm d, yyyy", "mmmm d, yyyy",
+     "m/d/yy h:MM tt", "m/d/yy HH:MM"}};
 
-constexpr const wchar_t* kTimeFormats[] = {L"HH:MM", L"h:MM tt", L"HH:MM:ss",
-                                           L"h:MM:ss tt"};
+constexpr std::array<const char*, 4> kTimeFormats = {
+    {"HH:MM", "h:MM tt", "HH:MM:ss", "h:MM:ss tt"}};
 
 template <typename T>
 T StrTrim(const T& str) {
@@ -97,10 +91,10 @@ T StrTrim(const T& str) {
   return result;
 }
 
-void AlertIfPossible(CJS_EventContext* pContext,
+void AlertIfPossible(CJS_EventContext* context,
                      const WideString& wsCaller,
                      const WideString& wsMsg) {
-  CPDFSDK_FormFillEnvironment* pFormFillEnv = pContext->GetFormFillEnv();
+  CPDFSDK_FormFillEnvironment* pFormFillEnv = context->GetFormFillEnv();
   if (pFormFillEnv) {
     pFormFillEnv->JS_appAlert(wsMsg, wsCaller, JSPLATFORM_ALERT_BUTTON_OK,
                               JSPLATFORM_ALERT_ICON_STATUS);
@@ -113,8 +107,9 @@ ByteString CalculateString(double dValue,
                            int* iDec2,
                            bool* bNegative) {
   *bNegative = dValue < 0;
-  if (*bNegative)
+  if (*bNegative) {
     dValue = -dValue;
+  }
 
   // Make sure the number of precision characters will fit.
   iDec = std::min(iDec, std::numeric_limits<double>::digits10);
@@ -123,8 +118,8 @@ ByteString CalculateString(double dValue,
   ss << std::fixed << std::setprecision(iDec) << dValue;
   fxcrt::string value = ss.str();
   size_t pos = value.find('.');
-  *iDec2 = pdfium::base::checked_cast<int>(
-      pos == fxcrt::string::npos ? value.size() : pos);
+  *iDec2 = pdfium::checked_cast<int>(pos == fxcrt::string::npos ? value.size()
+                                                                : pos);
   return ByteString(value.c_str());
 }
 #endif
@@ -135,27 +130,30 @@ WideString CalcMergedString(const CJS_EventContext* event,
   WideString prefix = value.First(event->SelStart());
   WideString postfix;
   int end = event->SelEnd();
-  if (end >= 0 && static_cast<size_t>(end) < value.GetLength())
-    postfix = value.Last(value.GetLength() - static_cast<size_t>(end));
+  if (end >= 0 && static_cast<size_t>(end) < value.GetLength()) {
+    postfix = value.Substr(static_cast<size_t>(end));
+  }
   return prefix + change + postfix;
 }
 
-template <CJS_Result (*F)(CJS_Runtime*,
-                          const std::vector<v8::Local<v8::Value>>&)>
+template <CJS_Result (*F)(CJS_Runtime*, pdfium::span<v8::Local<v8::Value>>)>
 void JSGlobalFunc(const char* func_name_string,
                   const v8::FunctionCallbackInfo<v8::Value>& info) {
-  CJS_Object* pObj =
-      CFXJS_Engine::GetObjectPrivate(info.GetIsolate(), info.Holder());
-  if (!pObj)
+  auto* pObj = static_cast<CJS_Object*>(
+      CFXJS_Engine::GetBinding(info.GetIsolate(), info.This()));
+  if (!pObj) {
     return;
+  }
 
   CJS_Runtime* pRuntime = pObj->GetRuntime();
-  if (!pRuntime)
+  if (!pRuntime) {
     return;
+  }
 
-  std::vector<v8::Local<v8::Value>> parameters;
-  for (int i = 0; i < info.Length(); ++i)
+  v8::LocalVector<v8::Value> parameters(info.GetIsolate());
+  for (int i = 0; i < info.Length(); ++i) {
     parameters.push_back(info[i]);
+  }
 
   CJS_Result result = (*F)(pRuntime, parameters);
   if (result.HasError()) {
@@ -164,8 +162,9 @@ void JSGlobalFunc(const char* func_name_string,
     return;
   }
 
-  if (result.HasReturn())
+  if (result.HasReturn()) {
     info.GetReturnValue().Set(result.Return());
+  }
 }
 
 int WithinBoundsOrZero(int value, size_t size) {
@@ -213,28 +212,32 @@ void NormalizeDecimalMarkW(WideString* str) {
   str->Replace(L",", L".");
 }
 
-absl::optional<double> ApplyNamedOperation(const WideString& wsFunction,
-                                           double dValue1,
-                                           double dValue2) {
+std::optional<double> ApplyNamedOperation(const WideString& wsFunction,
+                                          double dValue1,
+                                          double dValue2) {
   if (wsFunction.EqualsASCIINoCase("AVG") ||
       wsFunction.EqualsASCIINoCase("SUM")) {
     return dValue1 + dValue2;
   }
-  if (wsFunction.EqualsASCIINoCase("PRD"))
+  if (wsFunction.EqualsASCIINoCase("PRD")) {
     return dValue1 * dValue2;
-  if (wsFunction.EqualsASCIINoCase("MIN"))
+  }
+  if (wsFunction.EqualsASCIINoCase("MIN")) {
     return std::min(dValue1, dValue2);
-  if (wsFunction.EqualsASCIINoCase("MAX"))
+  }
+  if (wsFunction.EqualsASCIINoCase("MAX")) {
     return std::max(dValue1, dValue2);
-  return absl::nullopt;
+  }
+  return std::nullopt;
 }
 
 }  // namespace
 
 // static
 void CJS_PublicMethods::DefineJSObjects(CFXJS_Engine* pEngine) {
-  for (const auto& spec : GlobalFunctionSpecs)
+  for (const auto& spec : GlobalFunctionSpecs) {
     pEngine->DefineGlobalMethod(spec.pName, spec.pMethodCall);
+  }
 }
 
 #define JS_STATIC_GLOBAL_FUN(fun_name)                   \
@@ -273,30 +276,35 @@ bool CJS_PublicMethods::IsNumber(const WideString& str) {
   bool bDot = false;
   bool bKXJS = false;
 
-  wchar_t c;
-  while ((c = *p) != L'\0') {
-    if (IsDigitSeparatorOrDecimalMark(c)) {
-      if (bDot)
-        return false;
-      bDot = true;
-    } else if (c == L'-' || c == L'+') {
-      if (p != pTrim)
-        return false;
-    } else if (c == L'e' || c == L'E') {
-      if (bKXJS)
-        return false;
+  UNSAFE_TODO({
+    wchar_t c;
+    while ((c = *p) != L'\0') {
+      if (IsDigitSeparatorOrDecimalMark(c)) {
+        if (bDot) {
+          return false;
+        }
+        bDot = true;
+      } else if (c == L'-' || c == L'+') {
+        if (p != pTrim) {
+          return false;
+        }
+      } else if (c == L'e' || c == L'E') {
+        if (bKXJS) {
+          return false;
+        }
 
+        p++;
+        c = *p;
+        if (c != L'+' && c != L'-') {
+          return false;
+        }
+        bKXJS = true;
+      } else if (!FXSYS_IsDecimalDigit(c)) {
+        return false;
+      }
       p++;
-      c = *p;
-      if (c != L'+' && c != L'-')
-        return false;
-      bKXJS = true;
-    } else if (!FXSYS_IsDecimalDigit(c)) {
-      return false;
     }
-    p++;
-  }
-
+  });
   return true;
 }
 
@@ -323,31 +331,36 @@ v8::Local<v8::Array> CJS_PublicMethods::AF_MakeArrayFromList(
     CJS_Runtime* pRuntime,
     v8::Local<v8::Value> val) {
   DCHECK(!val.IsEmpty());
-  if (val->IsArray())
-    return pRuntime->ToArray(val);
+  if (val->IsArray()) {
+    return pRuntime->ToArrayReentrant(val);
+  }
 
   DCHECK(val->IsString());
-  ByteString bsVal = pRuntime->ToByteString(val);
+  ByteString bsVal = pRuntime->ToByteStringReentrant(val);
   const char* p = bsVal.c_str();
 
   int nIndex = 0;
   v8::Local<v8::Array> StrArray = pRuntime->NewArray();
-  while (*p) {
-    const char* pTemp = strchr(p, ',');
-    if (!pTemp) {
-      pRuntime->PutArrayElement(
+
+  UNSAFE_TODO({
+    while (*p) {
+      const char* pTemp = strchr(p, ',');
+      if (!pTemp) {
+        pRuntime->PutArrayElementReentrant(
+            StrArray, nIndex,
+            pRuntime->NewString(StrTrim(ByteString(p)).AsStringView()));
+        break;
+      }
+
+      pRuntime->PutArrayElementReentrant(
           StrArray, nIndex,
-          pRuntime->NewString(StrTrim(ByteString(p)).AsStringView()));
-      break;
+          pRuntime->NewString(
+              StrTrim(ByteString(p, pTemp - p)).AsStringView()));
+
+      nIndex++;
+      p = ++pTemp;
     }
-
-    pRuntime->PutArrayElement(
-        StrArray, nIndex,
-        pRuntime->NewString(StrTrim(ByteString(p, pTemp - p)).AsStringView()));
-
-    nIndex++;
-    p = ++pTemp;
-  }
+  });
   return StrArray;
 }
 
@@ -362,15 +375,16 @@ double CJS_PublicMethods::ParseDate(v8::Isolate* isolate,
   int nMin = FX_GetMinFromTime(dt);
   int nSec = FX_GetSecFromTime(dt);
 
-  int number[3];
+  std::array<int, 3> number;
 
   size_t nSkip = 0;
   size_t nLen = value.GetLength();
   size_t nIndex = 0;
   size_t i = 0;
   while (i < nLen) {
-    if (nIndex > 2)
+    if (nIndex > 2) {
       break;
+    }
 
     wchar_t c = value[i];
     if (FXSYS_IsDecimalDigit(c)) {
@@ -393,8 +407,9 @@ double CJS_PublicMethods::ParseDate(v8::Isolate* isolate,
       nMonth = number[1];
     }
 
-    if (bWrongFormat)
+    if (bWrongFormat) {
       *bWrongFormat = false;
+    }
   } else if (nIndex == 3) {
     // TODO(thestig): Should the else case set |bWrongFormat| to true?
     // case1: year/month/day
@@ -417,11 +432,13 @@ double CJS_PublicMethods::ParseDate(v8::Isolate* isolate,
       nYear = number[2];
     }
 
-    if (bWrongFormat)
+    if (bWrongFormat) {
       *bWrongFormat = false;
+    }
   } else {
-    if (bWrongFormat)
+    if (bWrongFormat) {
       *bWrongFormat = true;
+    }
     return dt;
   }
 
@@ -437,19 +454,22 @@ double CJS_PublicMethods::ParseDateUsingFormat(v8::Isolate* isolate,
                                                bool* bWrongFormat) {
   double dRet = nan("");
   fxjs::ConversionStatus status = FX_ParseDateUsingFormat(value, format, &dRet);
-  if (status == fxjs::ConversionStatus::kSuccess)
+  if (status == fxjs::ConversionStatus::kSuccess) {
     return dRet;
+  }
 
   if (status == fxjs::ConversionStatus::kBadDate) {
     dRet = JS_DateParse(isolate, value);
-    if (!isnan(dRet))
+    if (!isnan(dRet)) {
       return dRet;
+    }
   }
 
   bool bBadFormat = false;
   dRet = ParseDate(isolate, value, &bBadFormat);
-  if (bWrongFormat)
+  if (bWrongFormat) {
     *bWrongFormat = bBadFormat;
+  }
 
   return dRet;
 }
@@ -542,8 +562,9 @@ WideString CJS_PublicMethods::PrintDateUsingFormat(double dDate,
           switch (c) {
             case 'm':
               i += 3;
-              if (FX_IsValidMonth(nMonth))
-                sPart += fxjs::kMonths[nMonth - 1];
+              if (FX_IsValidMonth(nMonth)) {
+                sPart += WideString::FromASCII(fxjs::kMonths[nMonth - 1]);
+              }
               break;
             default:
               i += 3;
@@ -560,8 +581,9 @@ WideString CJS_PublicMethods::PrintDateUsingFormat(double dDate,
               break;
             case 'm':
               i += 4;
-              if (FX_IsValidMonth(nMonth))
-                sPart += fxjs::kFullMonths[nMonth - 1];
+              if (FX_IsValidMonth(nMonth)) {
+                sPart += WideString::FromASCII(fxjs::kFullMonths[nMonth - 1]);
+              }
               break;
             default:
               i += 4;
@@ -592,32 +614,37 @@ WideString CJS_PublicMethods::PrintDateUsingFormat(double dDate,
 // bCurrencyPrepend)
 CJS_Result CJS_PublicMethods::AFNumber_Format(
     CJS_Runtime* pRuntime,
-    const std::vector<v8::Local<v8::Value>>& params) {
+    pdfium::span<v8::Local<v8::Value>> params) {
 #if !BUILDFLAG(IS_ANDROID)
-  if (params.size() != 6)
+  if (params.size() != 6) {
     return CJS_Result::Failure(JSMessage::kParamError);
+  }
 
   CJS_EventContext* pEventContext = pRuntime->GetCurrentEventContext();
-  if (!pEventContext->HasValue())
+  if (!pEventContext->HasValue()) {
     return CJS_Result::Failure(WideString::FromASCII("No event handler"));
+  }
 
   WideString& Value = pEventContext->Value();
   ByteString strValue = StrTrim(Value.ToUTF8());
-  if (strValue.IsEmpty())
+  if (strValue.IsEmpty()) {
     return CJS_Result::Success();
+  }
 
-  int iDec = abs(pRuntime->ToInt32(params[0]));
-  int iSepStyle = ValidStyleOrZero(pRuntime->ToInt32(params[1]));
-  int iNegStyle = ValidStyleOrZero(pRuntime->ToInt32(params[2]));
+  int iDec = abs(pRuntime->ToInt32Reentrant(params[0]));
+  int iSepStyle = ValidStyleOrZero(pRuntime->ToInt32Reentrant(params[1]));
+  int iNegStyle = ValidStyleOrZero(pRuntime->ToInt32Reentrant(params[2]));
   // params[3] is iCurrStyle, it's not used.
-  WideString wstrCurrency = pRuntime->ToWideString(params[4]);
-  bool bCurrencyPrepend = pRuntime->ToBoolean(params[5]);
+  WideString wstrCurrency = pRuntime->ToWideStringReentrant(params[4]);
+  bool bCurrencyPrepend = pRuntime->ToBooleanReentrant(params[5]);
 
   // Processing decimal places
   NormalizeDecimalMark(&strValue);
+
   double dValue = atof(strValue.c_str());
-  if (iDec > 0)
+  if (iDec > 0) {
     dValue += kDoubleCorrect;
+  }
 
   // Calculating number string
   bool bNegative;
@@ -631,28 +658,32 @@ CJS_Result CJS_PublicMethods::AFNumber_Format(
       iDec2 = 1;
     }
   }
-  DCHECK(iDec2 >= 0);
+  DCHECK_GE(iDec2, 0);
 
   // Processing separator style
   if (static_cast<size_t>(iDec2) < strValue.GetLength()) {
-    if (IsStyleWithCommaDecimalMark(iSepStyle))
+    if (IsStyleWithCommaDecimalMark(iSepStyle)) {
       strValue.Replace(".", ",");
+    }
 
-    if (iDec2 == 0)
+    if (iDec2 == 0) {
       strValue.Insert(iDec2, '0');
+    }
   }
   if (IsStyleWithDigitSeparator(iSepStyle)) {
     char cSeparator = DigitSeparatorForStyle(iSepStyle);
-    for (int iDecPositive = iDec2 - 3; iDecPositive > 0; iDecPositive -= 3)
+    for (int iDecPositive = iDec2 - 3; iDecPositive > 0; iDecPositive -= 3) {
       strValue.Insert(iDecPositive, cSeparator);
+    }
   }
 
   // Processing currency string
   Value = WideString::FromUTF8(strValue.AsStringView());
-  if (bCurrencyPrepend)
+  if (bCurrencyPrepend) {
     Value = wstrCurrency + Value;
-  else
+  } else {
     Value = Value + wstrCurrency;
+  }
 
   // Processing negative style
   if (bNegative) {
@@ -665,10 +696,11 @@ CJS_Result CJS_PublicMethods::AFNumber_Format(
     if (iNegStyle == 1 || iNegStyle == 3) {
       if (CJS_Field* fTarget = pEventContext->TargetField()) {
         v8::Local<v8::Array> arColor = pRuntime->NewArray();
-        pRuntime->PutArrayElement(arColor, 0, pRuntime->NewString("RGB"));
-        pRuntime->PutArrayElement(arColor, 1, pRuntime->NewNumber(1));
-        pRuntime->PutArrayElement(arColor, 2, pRuntime->NewNumber(0));
-        pRuntime->PutArrayElement(arColor, 3, pRuntime->NewNumber(0));
+        pRuntime->PutArrayElementReentrant(arColor, 0,
+                                           pRuntime->NewString("RGB"));
+        pRuntime->PutArrayElementReentrant(arColor, 1, pRuntime->NewNumber(1));
+        pRuntime->PutArrayElementReentrant(arColor, 2, pRuntime->NewNumber(0));
+        pRuntime->PutArrayElementReentrant(arColor, 3, pRuntime->NewNumber(0));
         fTarget->set_text_color(pRuntime, arColor);
       }
     }
@@ -676,18 +708,20 @@ CJS_Result CJS_PublicMethods::AFNumber_Format(
     if (iNegStyle == 1 || iNegStyle == 3) {
       if (CJS_Field* fTarget = pEventContext->TargetField()) {
         v8::Local<v8::Array> arColor = pRuntime->NewArray();
-        pRuntime->PutArrayElement(arColor, 0, pRuntime->NewString("RGB"));
-        pRuntime->PutArrayElement(arColor, 1, pRuntime->NewNumber(0));
-        pRuntime->PutArrayElement(arColor, 2, pRuntime->NewNumber(0));
-        pRuntime->PutArrayElement(arColor, 3, pRuntime->NewNumber(0));
+        pRuntime->PutArrayElementReentrant(arColor, 0,
+                                           pRuntime->NewString("RGB"));
+        pRuntime->PutArrayElementReentrant(arColor, 1, pRuntime->NewNumber(0));
+        pRuntime->PutArrayElementReentrant(arColor, 2, pRuntime->NewNumber(0));
+        pRuntime->PutArrayElementReentrant(arColor, 3, pRuntime->NewNumber(0));
 
         CJS_Result result = fTarget->get_text_color(pRuntime);
         CFX_Color crProp = CJS_Color::ConvertArrayToPWLColor(
-            pRuntime, pRuntime->ToArray(result.Return()));
+            pRuntime, pRuntime->ToArrayReentrant(result.Return()));
         CFX_Color crColor =
             CJS_Color::ConvertArrayToPWLColor(pRuntime, arColor);
-        if (crColor != crProp)
+        if (crColor != crProp) {
           fTarget->set_text_color(pRuntime, arColor);
+        }
       }
     }
   }
@@ -699,28 +733,32 @@ CJS_Result CJS_PublicMethods::AFNumber_Format(
 // bCurrencyPrepend)
 CJS_Result CJS_PublicMethods::AFNumber_Keystroke(
     CJS_Runtime* pRuntime,
-    const std::vector<v8::Local<v8::Value>>& params) {
-  if (params.size() < 2)
+    pdfium::span<v8::Local<v8::Value>> params) {
+  if (params.size() < 2) {
     return CJS_Result::Failure(JSMessage::kParamError);
+  }
 
-  CJS_EventContext* pContext = pRuntime->GetCurrentEventContext();
-  if (!pContext->HasValue())
+  CJS_EventContext* context = pRuntime->GetCurrentEventContext();
+  if (!context->HasValue()) {
     return CJS_Result::Failure(JSMessage::kBadObjectError);
+  }
 
-  WideString& val = pContext->Value();
-  WideString& wstrChange = pContext->Change();
+  WideString& val = context->Value();
+  WideString& wstrChange = context->Change();
   WideString wstrValue = val;
 
-  if (pContext->WillCommit()) {
+  if (context->WillCommit()) {
     WideString swTemp = StrTrim(wstrValue);
-    if (swTemp.IsEmpty())
+    if (swTemp.IsEmpty()) {
       return CJS_Result::Success();
+    }
 
     NormalizeDecimalMarkW(&swTemp);
     if (!IsNumber(swTemp)) {
-      pContext->Rc() = false;
+      context->Rc() = false;
       WideString sError = JSGetStringFromID(JSMessage::kInvalidInputError);
-      AlertIfPossible(pContext, L"AFNumber_Keystroke", sError);
+      AlertIfPossible(context, WideString::FromASCII("AFNumber_Keystroke"),
+                      sError);
       return CJS_Result::Failure(sError);
     }
     // It happens after the last keystroke and before validating,
@@ -728,28 +766,28 @@ CJS_Result CJS_PublicMethods::AFNumber_Keystroke(
   }
 
   WideString wstrSelected;
-  if (pContext->SelStart() != -1) {
-    wstrSelected = wstrValue.Substr(pContext->SelStart(),
-                                    pContext->SelEnd() - pContext->SelStart());
+  if (context->SelStart() != -1) {
+    wstrSelected = wstrValue.Substr(context->SelStart(),
+                                    context->SelEnd() - context->SelStart());
   }
 
   bool bHasSign = wstrValue.Contains(L'-') && !wstrSelected.Contains(L'-');
   if (bHasSign) {
     // can't insert "change" in front of sign position.
-    if (!wstrSelected.IsEmpty() && pContext->SelStart() == 0) {
-      pContext->Rc() = false;
+    if (!wstrSelected.IsEmpty() && context->SelStart() == 0) {
+      context->Rc() = false;
       return CJS_Result::Success();
     }
   }
 
-  int iSepStyle = ValidStyleOrZero(pRuntime->ToInt32(params[1]));
+  int iSepStyle = ValidStyleOrZero(pRuntime->ToInt32Reentrant(params[1]));
   const wchar_t cSep = DecimalMarkForStyle(iSepStyle);
 
   bool bHasSep = wstrValue.Contains(cSep);
   for (size_t i = 0; i < wstrChange.GetLength(); ++i) {
     if (wstrChange[i] == cSep) {
       if (bHasSep) {
-        pContext->Rc() = false;
+        context->Rc() = false;
         return CJS_Result::Success();
       }
       bHasSep = true;
@@ -757,16 +795,16 @@ CJS_Result CJS_PublicMethods::AFNumber_Keystroke(
     }
     if (wstrChange[i] == L'-') {
       if (bHasSign) {
-        pContext->Rc() = false;
+        context->Rc() = false;
         return CJS_Result::Success();
       }
       // sign's position is not correct
       if (i != 0) {
-        pContext->Rc() = false;
+        context->Rc() = false;
         return CJS_Result::Success();
       }
-      if (pContext->SelStart() != 0) {
-        pContext->Rc() = false;
+      if (context->SelStart() != 0) {
+        context->Rc() = false;
         return CJS_Result::Success();
       }
       bHasSign = true;
@@ -774,36 +812,40 @@ CJS_Result CJS_PublicMethods::AFNumber_Keystroke(
     }
 
     if (!FXSYS_IsDecimalDigit(wstrChange[i])) {
-      pContext->Rc() = false;
+      context->Rc() = false;
       return CJS_Result::Success();
     }
   }
 
-  val = CalcMergedString(pContext, wstrValue, wstrChange);
+  val = CalcMergedString(context, wstrValue, wstrChange);
   return CJS_Result::Success();
 }
 
 // function AFPercent_Format(nDec, sepStyle, bPercentPrepend)
 CJS_Result CJS_PublicMethods::AFPercent_Format(
     CJS_Runtime* pRuntime,
-    const std::vector<v8::Local<v8::Value>>& params) {
+    pdfium::span<v8::Local<v8::Value>> params) {
 #if !BUILDFLAG(IS_ANDROID)
-  if (params.size() < 2)
+  if (params.size() < 2) {
     return CJS_Result::Failure(JSMessage::kParamError);
+  }
 
   CJS_EventContext* pEvent = pRuntime->GetCurrentEventContext();
-  if (!pEvent->HasValue())
+  if (!pEvent->HasValue()) {
     return CJS_Result::Failure(JSMessage::kBadObjectError);
+  }
 
   // Acrobat will accept this. Anything larger causes it to throw an error.
   static constexpr int kMaxSepStyle = 49;
 
-  int iDec = pRuntime->ToInt32(params[0]);
-  int iSepStyle = pRuntime->ToInt32(params[1]);
+  int iDec = pRuntime->ToInt32Reentrant(params[0]);
+  int iSepStyle = pRuntime->ToInt32Reentrant(params[1]);
   // TODO(thestig): How do we handle negative raw |bPercentPrepend| values?
-  bool bPercentPrepend = params.size() > 2 && pRuntime->ToBoolean(params[2]);
-  if (iDec < 0 || iSepStyle < 0 || iSepStyle > kMaxSepStyle)
+  bool bPercentPrepend =
+      params.size() > 2 && pRuntime->ToBooleanReentrant(params[2]);
+  if (iDec < 0 || iSepStyle < 0 || iSepStyle > kMaxSepStyle) {
     return CJS_Result::Failure(JSMessage::kValueError);
+  }
 
   // When the |iDec| value is too big, Acrobat will just return "%".
   static constexpr int kDecLimit = 512;
@@ -816,8 +858,9 @@ CJS_Result CJS_PublicMethods::AFPercent_Format(
   }
 
   ByteString strValue = StrTrim(Value.ToUTF8());
-  if (strValue.IsEmpty())
+  if (strValue.IsEmpty()) {
     strValue = "0";
+  }
 
   // for processing decimal places
   double dValue = atof(strValue.c_str());
@@ -840,17 +883,18 @@ CJS_Result CJS_PublicMethods::AFPercent_Format(
 
     // Write into |strValue|.
     pdfium::span<char> span = strValue.GetBuffer(szBufferSize);
-    FXSYS_snprintf(span.data(), szBufferSize, format, dValue);
+    UNSAFE_TODO(FXSYS_snprintf(span.data(), szBufferSize, format, dValue));
     szNewSize = strlen(span.data());
   }
   strValue.ReleaseBuffer(szNewSize);
 
   // for processing separator style
-  absl::optional<size_t> mark_pos = strValue.Find('.');
+  std::optional<size_t> mark_pos = strValue.Find('.');
   if (mark_pos.has_value()) {
     char mark = DecimalMarkForStyle(iSepStyle);
-    if (mark != '.')
+    if (mark != '.') {
       strValue.SetAt(mark_pos.value(), mark);
+    }
   }
   bool bUseDigitSeparator = IsStyleWithDigitSeparator(iSepStyle);
   if (bUseDigitSeparator || IsStyleWithApostropheSeparator(iSepStyle)) {
@@ -858,14 +902,16 @@ CJS_Result CJS_PublicMethods::AFPercent_Format(
         bUseDigitSeparator ? DigitSeparatorForStyle(iSepStyle) : '\'';
     int iEnd = mark_pos.value_or(strValue.GetLength());
     int iStop = dValue < 0 ? 1 : 0;
-    for (int i = iEnd - 3; i > iStop; i -= 3)
+    for (int i = iEnd - 3; i > iStop; i -= 3) {
       strValue.Insert(i, cSeparator);
+    }
   }
 
-  if (bPercentPrepend)
+  if (bPercentPrepend) {
     strValue.InsertAtFront('%');
-  else
+  } else {
     strValue.InsertAtBack('%');
+  }
   Value = WideString::FromUTF8(strValue.AsStringView());
 #endif
   return CJS_Result::Success();
@@ -874,27 +920,30 @@ CJS_Result CJS_PublicMethods::AFPercent_Format(
 // AFPercent_Keystroke(nDec, sepStyle)
 CJS_Result CJS_PublicMethods::AFPercent_Keystroke(
     CJS_Runtime* pRuntime,
-    const std::vector<v8::Local<v8::Value>>& params) {
+    pdfium::span<v8::Local<v8::Value>> params) {
   return AFNumber_Keystroke(pRuntime, params);
 }
 
 // function AFDate_FormatEx(cFormat)
 CJS_Result CJS_PublicMethods::AFDate_FormatEx(
     CJS_Runtime* pRuntime,
-    const std::vector<v8::Local<v8::Value>>& params) {
-  if (params.size() != 1)
+    pdfium::span<v8::Local<v8::Value>> params) {
+  if (params.size() != 1) {
     return CJS_Result::Failure(JSMessage::kParamError);
+  }
 
   CJS_EventContext* pEvent = pRuntime->GetCurrentEventContext();
-  if (!pEvent->HasValue())
+  if (!pEvent->HasValue()) {
     return CJS_Result::Failure(JSMessage::kBadObjectError);
+  }
 
   WideString& val = pEvent->Value();
   WideString strValue = val;
-  if (strValue.IsEmpty())
+  if (strValue.IsEmpty()) {
     return CJS_Result::Success();
+  }
 
-  WideString sFormat = pRuntime->ToWideString(params[0]);
+  WideString sFormat = pRuntime->ToWideStringReentrant(params[0]);
   double dDate;
   if (strValue.Contains(L"GMT")) {
     // e.g. "Tue Aug 11 14:24:16 GMT+08002009"
@@ -907,7 +956,7 @@ CJS_Result CJS_PublicMethods::AFDate_FormatEx(
   if (isnan(dDate)) {
     WideString swMsg = WideString::Format(
         JSGetStringFromID(JSMessage::kParseDateError).c_str(), sFormat.c_str());
-    AlertIfPossible(pEvent, L"AFDate_FormatEx", swMsg);
+    AlertIfPossible(pEvent, WideString::FromASCII("AFDate_FormatEx"), swMsg);
     return CJS_Result::Failure(JSMessage::kParseDateError);
   }
 
@@ -927,13 +976,14 @@ double CJS_PublicMethods::ParseDateAsGMT(v8::Isolate* isolate,
     sTemp += c;
   }
   wsArray.push_back(std::move(sTemp));
-  if (wsArray.size() != 8)
+  if (wsArray.size() != 8) {
     return 0;
+  }
 
   int nMonth = 1;
   sTemp = wsArray[1];
   for (size_t i = 0; i < std::size(fxjs::kMonths); ++i) {
-    if (sTemp == fxjs::kMonths[i]) {
+    if (sTemp.EqualsASCII(fxjs::kMonths[i])) {
       nMonth = static_cast<int>(i) + 1;
       break;
     }
@@ -946,8 +996,9 @@ double CJS_PublicMethods::ParseDateAsGMT(v8::Isolate* isolate,
   int nYear = StringToFloat(wsArray[7].AsStringView());
   double dRet = FX_MakeDate(FX_MakeDay(nYear, nMonth - 1, nDay),
                             FX_MakeTime(nHour, nMin, nSec, 0));
-  if (isnan(dRet))
+  if (isnan(dRet)) {
     dRet = JS_DateParse(isolate, strValue);
+  }
 
   return dRet;
 }
@@ -955,31 +1006,34 @@ double CJS_PublicMethods::ParseDateAsGMT(v8::Isolate* isolate,
 // AFDate_KeystrokeEx(cFormat)
 CJS_Result CJS_PublicMethods::AFDate_KeystrokeEx(
     CJS_Runtime* pRuntime,
-    const std::vector<v8::Local<v8::Value>>& params) {
+    pdfium::span<v8::Local<v8::Value>> params) {
   if (params.size() != 1) {
     return CJS_Result::Failure(WideString::FromASCII(
         "AFDate_KeystrokeEx's parameter size not correct"));
   }
 
   CJS_EventContext* pEvent = pRuntime->GetCurrentEventContext();
-  if (!pEvent->WillCommit())
+  if (!pEvent->WillCommit()) {
     return CJS_Result::Success();
+  }
 
-  if (!pEvent->HasValue())
+  if (!pEvent->HasValue()) {
     return CJS_Result::Failure(JSMessage::kBadObjectError);
+  }
 
   const WideString& strValue = pEvent->Value();
-  if (strValue.IsEmpty())
+  if (strValue.IsEmpty()) {
     return CJS_Result::Success();
+  }
 
   bool bWrongFormat = false;
-  WideString sFormat = pRuntime->ToWideString(params[0]);
+  WideString sFormat = pRuntime->ToWideStringReentrant(params[0]);
   double dRet = ParseDateUsingFormat(pRuntime->GetIsolate(), strValue, sFormat,
                                      &bWrongFormat);
   if (bWrongFormat || isnan(dRet)) {
     WideString swMsg = WideString::Format(
         JSGetStringFromID(JSMessage::kParseDateError).c_str(), sFormat.c_str());
-    AlertIfPossible(pEvent, L"AFDate_KeystrokeEx", swMsg);
+    AlertIfPossible(pEvent, WideString::FromASCII("AFDate_KeystrokeEx"), swMsg);
     pEvent->Rc() = false;
   }
   return CJS_Result::Success();
@@ -987,98 +1041,105 @@ CJS_Result CJS_PublicMethods::AFDate_KeystrokeEx(
 
 CJS_Result CJS_PublicMethods::AFDate_Format(
     CJS_Runtime* pRuntime,
-    const std::vector<v8::Local<v8::Value>>& params) {
-  if (params.size() != 1)
+    pdfium::span<v8::Local<v8::Value>> params) {
+  if (params.size() != 1) {
     return CJS_Result::Failure(JSMessage::kParamError);
+  }
 
-  int iIndex =
-      WithinBoundsOrZero(pRuntime->ToInt32(params[0]), std::size(kDateFormats));
-  std::vector<v8::Local<v8::Value>> newParams;
-  newParams.push_back(pRuntime->NewString(kDateFormats[iIndex]));
+  int index = WithinBoundsOrZero(pRuntime->ToInt32Reentrant(params[0]),
+                                 std::size(kDateFormats));
+  v8::LocalVector<v8::Value> newParams(pRuntime->GetIsolate());
+  newParams.push_back(pRuntime->NewString(kDateFormats[index]));
   return AFDate_FormatEx(pRuntime, newParams);
 }
 
 // AFDate_KeystrokeEx(cFormat)
 CJS_Result CJS_PublicMethods::AFDate_Keystroke(
     CJS_Runtime* pRuntime,
-    const std::vector<v8::Local<v8::Value>>& params) {
-  if (params.size() != 1)
+    pdfium::span<v8::Local<v8::Value>> params) {
+  if (params.size() != 1) {
     return CJS_Result::Failure(JSMessage::kParamError);
+  }
 
-  int iIndex =
-      WithinBoundsOrZero(pRuntime->ToInt32(params[0]), std::size(kDateFormats));
-  std::vector<v8::Local<v8::Value>> newParams;
-  newParams.push_back(pRuntime->NewString(kDateFormats[iIndex]));
+  int index = WithinBoundsOrZero(pRuntime->ToInt32Reentrant(params[0]),
+                                 std::size(kDateFormats));
+  v8::LocalVector<v8::Value> newParams(pRuntime->GetIsolate());
+  newParams.push_back(pRuntime->NewString(kDateFormats[index]));
   return AFDate_KeystrokeEx(pRuntime, newParams);
 }
 
 // function AFTime_Format(ptf)
 CJS_Result CJS_PublicMethods::AFTime_Format(
     CJS_Runtime* pRuntime,
-    const std::vector<v8::Local<v8::Value>>& params) {
-  if (params.size() != 1)
+    pdfium::span<v8::Local<v8::Value>> params) {
+  if (params.size() != 1) {
     return CJS_Result::Failure(JSMessage::kParamError);
+  }
 
-  int iIndex =
-      WithinBoundsOrZero(pRuntime->ToInt32(params[0]), std::size(kTimeFormats));
-  std::vector<v8::Local<v8::Value>> newParams;
-  newParams.push_back(pRuntime->NewString(kTimeFormats[iIndex]));
+  int index = WithinBoundsOrZero(pRuntime->ToInt32Reentrant(params[0]),
+                                 std::size(kTimeFormats));
+  v8::LocalVector<v8::Value> newParams(pRuntime->GetIsolate());
+  newParams.push_back(pRuntime->NewString(kTimeFormats[index]));
   return AFDate_FormatEx(pRuntime, newParams);
 }
 
 CJS_Result CJS_PublicMethods::AFTime_Keystroke(
     CJS_Runtime* pRuntime,
-    const std::vector<v8::Local<v8::Value>>& params) {
-  if (params.size() != 1)
+    pdfium::span<v8::Local<v8::Value>> params) {
+  if (params.size() != 1) {
     return CJS_Result::Failure(JSMessage::kParamError);
+  }
 
-  int iIndex =
-      WithinBoundsOrZero(pRuntime->ToInt32(params[0]), std::size(kTimeFormats));
-  std::vector<v8::Local<v8::Value>> newParams;
-  newParams.push_back(pRuntime->NewString(kTimeFormats[iIndex]));
+  int index = WithinBoundsOrZero(pRuntime->ToInt32Reentrant(params[0]),
+                                 std::size(kTimeFormats));
+  v8::LocalVector<v8::Value> newParams(pRuntime->GetIsolate());
+  newParams.push_back(pRuntime->NewString(kTimeFormats[index]));
   return AFDate_KeystrokeEx(pRuntime, newParams);
 }
 
 CJS_Result CJS_PublicMethods::AFTime_FormatEx(
     CJS_Runtime* pRuntime,
-    const std::vector<v8::Local<v8::Value>>& params) {
+    pdfium::span<v8::Local<v8::Value>> params) {
   return AFDate_FormatEx(pRuntime, params);
 }
 
 CJS_Result CJS_PublicMethods::AFTime_KeystrokeEx(
     CJS_Runtime* pRuntime,
-    const std::vector<v8::Local<v8::Value>>& params) {
+    pdfium::span<v8::Local<v8::Value>> params) {
   return AFDate_KeystrokeEx(pRuntime, params);
 }
 
 // function AFSpecial_Format(psf)
 CJS_Result CJS_PublicMethods::AFSpecial_Format(
     CJS_Runtime* pRuntime,
-    const std::vector<v8::Local<v8::Value>>& params) {
-  if (params.size() != 1)
+    pdfium::span<v8::Local<v8::Value>> params) {
+  if (params.size() != 1) {
     return CJS_Result::Failure(JSMessage::kParamError);
+  }
 
   CJS_EventContext* pEvent = pRuntime->GetCurrentEventContext();
-  if (!pEvent->HasValue())
+  if (!pEvent->HasValue()) {
     return CJS_Result::Failure(JSMessage::kBadObjectError);
+  }
 
   const WideString& wsSource = pEvent->Value();
   WideString wsFormat;
-  switch (pRuntime->ToInt32(params[0])) {
+  switch (pRuntime->ToInt32Reentrant(params[0])) {
     case 0:
-      wsFormat = L"99999";
+      wsFormat = WideString::FromASCII("99999");
       break;
     case 1:
-      wsFormat = L"99999-9999";
+      wsFormat = WideString::FromASCII("99999-9999");
       break;
     case 2:
-      if (CJS_Util::StringPrintx(L"9999999999", wsSource).GetLength() >= 10)
-        wsFormat = L"(999) 999-9999";
-      else
-        wsFormat = L"999-9999";
+      if (CJS_Util::StringPrintx(L"9999999999", wsSource).GetLength() >= 10) {
+        wsFormat = WideString::FromASCII("(999) 999-9999");
+      } else {
+        wsFormat = WideString::FromASCII("999-9999");
+      }
       break;
     case 3:
-      wsFormat = L"999-99-9999";
+      wsFormat = WideString::FromASCII("999-99-9999");
       break;
   }
 
@@ -1089,37 +1150,42 @@ CJS_Result CJS_PublicMethods::AFSpecial_Format(
 // function AFSpecial_KeystrokeEx(mask)
 CJS_Result CJS_PublicMethods::AFSpecial_KeystrokeEx(
     CJS_Runtime* pRuntime,
-    const std::vector<v8::Local<v8::Value>>& params) {
-  if (params.size() < 1)
+    pdfium::span<v8::Local<v8::Value>> params) {
+  if (params.size() < 1) {
     return CJS_Result::Failure(JSMessage::kParamError);
+  }
 
   CJS_EventContext* pEvent = pRuntime->GetCurrentEventContext();
-  if (!pEvent->HasValue())
+  if (!pEvent->HasValue()) {
     return CJS_Result::Failure(JSMessage::kBadObjectError);
+  }
 
   const WideString& valEvent = pEvent->Value();
-  WideString wstrMask = pRuntime->ToWideString(params[0]);
-  if (wstrMask.IsEmpty())
+  WideString wstrMask = pRuntime->ToWideStringReentrant(params[0]);
+  if (wstrMask.IsEmpty()) {
     return CJS_Result::Success();
+  }
 
   if (pEvent->WillCommit()) {
-    if (valEvent.IsEmpty())
+    if (valEvent.IsEmpty()) {
       return CJS_Result::Success();
+    }
 
     if (valEvent.GetLength() > wstrMask.GetLength()) {
-      AlertIfPossible(pEvent, L"AFSpecial_KeystrokeEx",
+      AlertIfPossible(pEvent, WideString::FromASCII("AFSpecial_KeystrokeEx"),
                       JSGetStringFromID(JSMessage::kParamTooLongError));
       pEvent->Rc() = false;
       return CJS_Result::Success();
     }
 
-    size_t iIndex = 0;
-    for (iIndex = 0; iIndex < valEvent.GetLength(); ++iIndex) {
-      if (!MaskSatisfied(valEvent[iIndex], wstrMask[iIndex]))
+    size_t index = 0;
+    for (index = 0; index < valEvent.GetLength(); ++index) {
+      if (!MaskSatisfied(valEvent[index], wstrMask[index])) {
         break;
+      }
     }
-    if (iIndex != wstrMask.GetLength()) {
-      AlertIfPossible(pEvent, L"AFSpecial_KeystrokeEx",
+    if (index != wstrMask.GetLength()) {
+      AlertIfPossible(pEvent, WideString::FromASCII("AFSpecial_KeystrokeEx"),
                       JSGetStringFromID(JSMessage::kInvalidInputError));
       pEvent->Rc() = false;
     }
@@ -1127,43 +1193,45 @@ CJS_Result CJS_PublicMethods::AFSpecial_KeystrokeEx(
   }
 
   WideString& wideChange = pEvent->Change();
-  if (wideChange.IsEmpty())
+  if (wideChange.IsEmpty()) {
     return CJS_Result::Success();
+  }
 
   WideString wChange = wideChange;
-  size_t iIndexMask = pEvent->SelStart();
+  size_t mask_index = pEvent->SelStart();
   size_t combined_len = valEvent.GetLength() + wChange.GetLength() +
                         pEvent->SelStart() - pEvent->SelEnd();
   if (combined_len > wstrMask.GetLength()) {
-    AlertIfPossible(pEvent, L"AFSpecial_KeystrokeEx",
+    AlertIfPossible(pEvent, WideString::FromASCII("AFSpecial_KeystrokeEx"),
                     JSGetStringFromID(JSMessage::kParamTooLongError));
     pEvent->Rc() = false;
     return CJS_Result::Success();
   }
 
-  if (iIndexMask >= wstrMask.GetLength() && !wChange.IsEmpty()) {
-    AlertIfPossible(pEvent, L"AFSpecial_KeystrokeEx",
+  if (mask_index >= wstrMask.GetLength() && !wChange.IsEmpty()) {
+    AlertIfPossible(pEvent, WideString::FromASCII("AFSpecial_KeystrokeEx"),
                     JSGetStringFromID(JSMessage::kParamTooLongError));
     pEvent->Rc() = false;
     return CJS_Result::Success();
   }
 
   for (size_t i = 0; i < wChange.GetLength(); ++i) {
-    if (iIndexMask >= wstrMask.GetLength()) {
-      AlertIfPossible(pEvent, L"AFSpecial_KeystrokeEx",
+    if (mask_index >= wstrMask.GetLength()) {
+      AlertIfPossible(pEvent, WideString::FromASCII("AFSpecial_KeystrokeEx"),
                       JSGetStringFromID(JSMessage::kParamTooLongError));
       pEvent->Rc() = false;
       return CJS_Result::Success();
     }
-    wchar_t wMask = wstrMask[iIndexMask];
-    if (!IsReservedMaskChar(wMask))
+    wchar_t wMask = wstrMask[mask_index];
+    if (!IsReservedMaskChar(wMask)) {
       wChange.SetAt(i, wMask);
+    }
 
     if (!MaskSatisfied(wChange[i], wMask)) {
       pEvent->Rc() = false;
       return CJS_Result::Success();
     }
-    iIndexMask++;
+    mask_index++;
   }
   wideChange = std::move(wChange);
   return CJS_Result::Success();
@@ -1172,16 +1240,18 @@ CJS_Result CJS_PublicMethods::AFSpecial_KeystrokeEx(
 // function AFSpecial_Keystroke(psf)
 CJS_Result CJS_PublicMethods::AFSpecial_Keystroke(
     CJS_Runtime* pRuntime,
-    const std::vector<v8::Local<v8::Value>>& params) {
-  if (params.size() != 1)
+    pdfium::span<v8::Local<v8::Value>> params) {
+  if (params.size() != 1) {
     return CJS_Result::Failure(JSMessage::kParamError);
+  }
 
   CJS_EventContext* pEvent = pRuntime->GetCurrentEventContext();
-  if (!pEvent->HasValue())
+  if (!pEvent->HasValue()) {
     return CJS_Result::Failure(JSMessage::kBadObjectError);
+  }
 
   const char* cFormat = "";
-  switch (pRuntime->ToInt32(params[0])) {
+  switch (pRuntime->ToInt32Reentrant(params[0])) {
     case 0:
       cFormat = "99999";
       break;
@@ -1189,35 +1259,39 @@ CJS_Result CJS_PublicMethods::AFSpecial_Keystroke(
       cFormat = "999999999";
       break;
     case 2:
-      if (pEvent->Value().GetLength() + pEvent->Change().GetLength() > 7)
+      if (pEvent->Value().GetLength() + pEvent->Change().GetLength() > 7) {
         cFormat = "9999999999";
-      else
+      } else {
         cFormat = "9999999";
+      }
       break;
     case 3:
       cFormat = "999999999";
       break;
   }
 
-  std::vector<v8::Local<v8::Value>> params2;
+  v8::LocalVector<v8::Value> params2(pRuntime->GetIsolate());
   params2.push_back(pRuntime->NewString(cFormat));
   return AFSpecial_KeystrokeEx(pRuntime, params2);
 }
 
 CJS_Result CJS_PublicMethods::AFMergeChange(
     CJS_Runtime* pRuntime,
-    const std::vector<v8::Local<v8::Value>>& params) {
-  if (params.size() != 1)
+    pdfium::span<v8::Local<v8::Value>> params) {
+  if (params.size() != 1) {
     return CJS_Result::Failure(JSMessage::kParamError);
+  }
 
   CJS_EventContext* pEvent = pRuntime->GetCurrentEventContext();
 
   WideString swValue;
-  if (pEvent->HasValue())
+  if (pEvent->HasValue()) {
     swValue = pEvent->Value();
+  }
 
-  if (pEvent->WillCommit())
+  if (pEvent->WillCommit()) {
     return CJS_Result::Success(pRuntime->NewString(swValue.AsStringView()));
+  }
 
   return CJS_Result::Success(pRuntime->NewString(
       CalcMergedString(pEvent, swValue, pEvent->Change()).AsStringView()));
@@ -1225,19 +1299,20 @@ CJS_Result CJS_PublicMethods::AFMergeChange(
 
 CJS_Result CJS_PublicMethods::AFParseDateEx(
     CJS_Runtime* pRuntime,
-    const std::vector<v8::Local<v8::Value>>& params) {
-  if (params.size() != 2)
+    pdfium::span<v8::Local<v8::Value>> params) {
+  if (params.size() != 2) {
     return CJS_Result::Failure(JSMessage::kParamError);
+  }
 
-  WideString sValue = pRuntime->ToWideString(params[0]);
-  WideString sFormat = pRuntime->ToWideString(params[1]);
+  WideString sValue = pRuntime->ToWideStringReentrant(params[0]);
+  WideString sFormat = pRuntime->ToWideStringReentrant(params[1]);
   double dDate =
       ParseDateUsingFormat(pRuntime->GetIsolate(), sValue, sFormat, nullptr);
   if (isnan(dDate)) {
     WideString swMsg = WideString::Format(
         JSGetStringFromID(JSMessage::kParseDateError).c_str(), sFormat.c_str());
-    AlertIfPossible(pRuntime->GetCurrentEventContext(), L"AFParseDateEx",
-                    swMsg);
+    AlertIfPossible(pRuntime->GetCurrentEventContext(),
+                    WideString::FromASCII("AFParseDateEx"), swMsg);
     return CJS_Result::Failure(JSMessage::kParseDateError);
   }
   return CJS_Result::Success(pRuntime->NewNumber(dDate));
@@ -1245,79 +1320,92 @@ CJS_Result CJS_PublicMethods::AFParseDateEx(
 
 CJS_Result CJS_PublicMethods::AFSimple(
     CJS_Runtime* pRuntime,
-    const std::vector<v8::Local<v8::Value>>& params) {
-  if (params.size() != 3)
+    pdfium::span<v8::Local<v8::Value>> params) {
+  if (params.size() != 3) {
     return CJS_Result::Failure(JSMessage::kParamError);
+  }
 
-  WideString sFunction = pRuntime->ToWideString(params[0]);
-  double arg1 = pRuntime->ToDouble(params[1]);
-  double arg2 = pRuntime->ToDouble(params[2]);
-  if (isnan(arg1) || isnan(arg2))
+  WideString sFunction = pRuntime->ToWideStringReentrant(params[0]);
+  double arg1 = pRuntime->ToDoubleReentrant(params[1]);
+  double arg2 = pRuntime->ToDoubleReentrant(params[2]);
+  if (isnan(arg1) || isnan(arg2)) {
     return CJS_Result::Failure(JSMessage::kValueError);
+  }
 
-  absl::optional<double> result = ApplyNamedOperation(sFunction, arg1, arg2);
-  if (!result.has_value())
+  std::optional<double> result = ApplyNamedOperation(sFunction, arg1, arg2);
+  if (!result.has_value()) {
     return CJS_Result::Failure(JSMessage::kValueError);
+  }
 
   double dValue = result.value();
-  if (wcscmp(sFunction.c_str(), L"AVG") == 0)
+  if (sFunction.EqualsASCII("AVG")) {
     dValue /= 2.0;
-
+  }
   return CJS_Result::Success(pRuntime->NewNumber(dValue));
 }
 
 CJS_Result CJS_PublicMethods::AFMakeNumber(
     CJS_Runtime* pRuntime,
-    const std::vector<v8::Local<v8::Value>>& params) {
-  if (params.size() != 1)
+    pdfium::span<v8::Local<v8::Value>> params) {
+  if (params.size() != 1) {
     return CJS_Result::Failure(JSMessage::kParamError);
+  }
 
-  WideString ws = pRuntime->ToWideString(params[0]);
+  WideString ws = pRuntime->ToWideStringReentrant(params[0]);
   NormalizeDecimalMarkW(&ws);
 
   v8::Local<v8::Value> val =
       pRuntime->MaybeCoerceToNumber(pRuntime->NewString(ws.AsStringView()));
-  if (!val->IsNumber())
+  if (!val->IsNumber()) {
     return CJS_Result::Success(pRuntime->NewNumber(0));
+  }
 
   return CJS_Result::Success(val);
 }
 
 CJS_Result CJS_PublicMethods::AFSimple_Calculate(
     CJS_Runtime* pRuntime,
-    const std::vector<v8::Local<v8::Value>>& params) {
-  if (params.size() != 2)
+    pdfium::span<v8::Local<v8::Value>> params) {
+  if (params.size() != 2) {
     return CJS_Result::Failure(JSMessage::kParamError);
+  }
 
-  if (params[1].IsEmpty() || (!params[1]->IsArray() && !params[1]->IsString()))
+  if (params[1].IsEmpty() ||
+      (!params[1]->IsArray() && !params[1]->IsString())) {
     return CJS_Result::Failure(JSMessage::kParamError);
+  }
 
-  WideString sFunction = pRuntime->ToWideString(params[0]);
+  WideString sFunction = pRuntime->ToWideStringReentrant(params[0]);
   v8::Local<v8::Array> FieldNameArray =
       AF_MakeArrayFromList(pRuntime, params[1]);
 
-  CPDFSDK_InteractiveForm* pReaderForm =
-      pRuntime->GetFormFillEnv()->GetInteractiveForm();
+  CPDFSDK_FormFillEnvironment* form_fill_env = pRuntime->GetFormFillEnv();
+  if (!form_fill_env) {
+    return CJS_Result::Failure(JSMessage::kBadObjectError);
+  }
+
+  CPDFSDK_InteractiveForm* pReaderForm = form_fill_env->GetInteractiveForm();
   CPDF_InteractiveForm* pForm = pReaderForm->GetInteractiveForm();
 
-  double dValue = wcscmp(sFunction.c_str(), L"PRD") == 0 ? 1.0 : 0.0;
+  double dValue = sFunction.EqualsASCII("PRD") ? 1.0 : 0.0;
   int nFieldsCount = 0;
   for (size_t i = 0; i < pRuntime->GetArrayLength(FieldNameArray); ++i) {
-    WideString wsFieldName =
-        pRuntime->ToWideString(pRuntime->GetArrayElement(FieldNameArray, i));
+    WideString wsFieldName = pRuntime->ToWideStringReentrant(
+        pRuntime->GetArrayElementReentrant(FieldNameArray, i));
 
     for (size_t j = 0; j < pForm->CountFields(wsFieldName); ++j) {
       CPDF_FormField* pFormField = pForm->GetField(j, wsFieldName);
-      if (!pFormField)
+      if (!pFormField) {
         continue;
+      }
 
       double dTemp = 0.0;
       switch (pFormField->GetFieldType()) {
         case FormFieldType::kTextField:
         case FormFieldType::kComboBox: {
           WideString trimmed = pFormField->GetValue();
-          trimmed.TrimRight();
-          trimmed.TrimLeft();
+          trimmed.TrimWhitespaceBack();
+          trimmed.TrimWhitespaceFront();
           dTemp = StringToDouble(trimmed.AsStringView());
           break;
         }
@@ -1327,12 +1415,13 @@ CJS_Result CJS_PublicMethods::AFSimple_Calculate(
         case FormFieldType::kRadioButton:
           for (int c = 0; c < pFormField->CountControls(); ++c) {
             CPDF_FormControl* pFormCtrl = pFormField->GetControl(c);
-            if (!pFormField || !pFormCtrl->IsChecked())
+            if (!pFormField || !pFormCtrl->IsChecked()) {
               continue;
+            }
 
             WideString trimmed = pFormCtrl->GetExportValue();
-            trimmed.TrimRight();
-            trimmed.TrimLeft();
+            trimmed.TrimWhitespaceBack();
+            trimmed.TrimWhitespaceFront();
             dTemp = StringToFloat(trimmed.AsStringView());
             break;
           }
@@ -1340,8 +1429,8 @@ CJS_Result CJS_PublicMethods::AFSimple_Calculate(
         case FormFieldType::kListBox:
           if (pFormField->CountSelectedItems() <= 1) {
             WideString trimmed = pFormField->GetValue();
-            trimmed.TrimRight();
-            trimmed.TrimLeft();
+            trimmed.TrimWhitespaceBack();
+            trimmed.TrimWhitespaceFront();
             dTemp = StringToFloat(trimmed.AsStringView());
           }
           break;
@@ -1350,28 +1439,30 @@ CJS_Result CJS_PublicMethods::AFSimple_Calculate(
       }
 
       if (i == 0 && j == 0 &&
-          (wcscmp(sFunction.c_str(), L"MIN") == 0 ||
-           wcscmp(sFunction.c_str(), L"MAX") == 0)) {
+          (sFunction.EqualsASCII("MIN") || sFunction.EqualsASCII("MAX"))) {
         dValue = dTemp;
       }
-      absl::optional<double> dResult =
+      std::optional<double> dResult =
           ApplyNamedOperation(sFunction, dValue, dTemp);
-      if (!dResult.has_value())
+      if (!dResult.has_value()) {
         return CJS_Result::Failure(JSMessage::kValueError);
+      }
 
       dValue = dResult.value();
       nFieldsCount++;
     }
   }
 
-  if (wcscmp(sFunction.c_str(), L"AVG") == 0 && nFieldsCount > 0)
+  if (sFunction.EqualsASCII("AVG") && nFieldsCount > 0) {
     dValue /= nFieldsCount;
-
+  }
   dValue = floor(dValue * powf(10, 6) + 0.49) / powf(10, 6);
 
-  CJS_EventContext* pContext = pRuntime->GetCurrentEventContext();
-  if (pContext->HasValue())
-    pContext->Value() = pRuntime->ToWideString(pRuntime->NewNumber(dValue));
+  CJS_EventContext* context = pRuntime->GetCurrentEventContext();
+  if (context->HasValue()) {
+    context->Value() =
+        pRuntime->ToWideStringReentrant(pRuntime->NewNumber(dValue));
+  }
 
   return CJS_Result::Success();
 }
@@ -1380,44 +1471,50 @@ CJS_Result CJS_PublicMethods::AFSimple_Calculate(
 // within the specified range.
 CJS_Result CJS_PublicMethods::AFRange_Validate(
     CJS_Runtime* pRuntime,
-    const std::vector<v8::Local<v8::Value>>& params) {
-  if (params.size() != 4)
+    pdfium::span<v8::Local<v8::Value>> params) {
+  if (params.size() != 4) {
     return CJS_Result::Failure(JSMessage::kParamError);
+  }
 
   CJS_EventContext* pEvent = pRuntime->GetCurrentEventContext();
-  if (!pEvent->HasValue())
+  if (!pEvent->HasValue()) {
     return CJS_Result::Failure(JSMessage::kBadObjectError);
+  }
 
-  if (pEvent->Value().IsEmpty())
+  if (pEvent->Value().IsEmpty()) {
     return CJS_Result::Success();
+  }
 
   double dEventValue = atof(pEvent->Value().ToUTF8().c_str());
-  bool bGreaterThan = pRuntime->ToBoolean(params[0]);
-  double dGreaterThan = pRuntime->ToDouble(params[1]);
-  bool bLessThan = pRuntime->ToBoolean(params[2]);
-  double dLessThan = pRuntime->ToDouble(params[3]);
+  bool bGreaterThan = pRuntime->ToBooleanReentrant(params[0]);
+  double dGreaterThan = pRuntime->ToDoubleReentrant(params[1]);
+  bool bLessThan = pRuntime->ToBooleanReentrant(params[2]);
+  double dLessThan = pRuntime->ToDoubleReentrant(params[3]);
   WideString swMsg;
 
   if (bGreaterThan && bLessThan) {
-    if (dEventValue < dGreaterThan || dEventValue > dLessThan)
+    if (dEventValue < dGreaterThan || dEventValue > dLessThan) {
       swMsg = WideString::Format(
           JSGetStringFromID(JSMessage::kRangeBetweenError).c_str(),
-          pRuntime->ToWideString(params[1]).c_str(),
-          pRuntime->ToWideString(params[3]).c_str());
+          pRuntime->ToWideStringReentrant(params[1]).c_str(),
+          pRuntime->ToWideStringReentrant(params[3]).c_str());
+    }
   } else if (bGreaterThan) {
-    if (dEventValue < dGreaterThan)
+    if (dEventValue < dGreaterThan) {
       swMsg = WideString::Format(
           JSGetStringFromID(JSMessage::kRangeGreaterError).c_str(),
-          pRuntime->ToWideString(params[1]).c_str());
+          pRuntime->ToWideStringReentrant(params[1]).c_str());
+    }
   } else if (bLessThan) {
-    if (dEventValue > dLessThan)
+    if (dEventValue > dLessThan) {
       swMsg = WideString::Format(
           JSGetStringFromID(JSMessage::kRangeLessError).c_str(),
-          pRuntime->ToWideString(params[3]).c_str());
+          pRuntime->ToWideStringReentrant(params[3]).c_str());
+    }
   }
 
   if (!swMsg.IsEmpty()) {
-    AlertIfPossible(pEvent, L"AFRange_Validate", swMsg);
+    AlertIfPossible(pEvent, WideString::FromASCII("AFRange_Validate"), swMsg);
     pEvent->Rc() = false;
   }
   return CJS_Result::Success();
@@ -1425,13 +1522,15 @@ CJS_Result CJS_PublicMethods::AFRange_Validate(
 
 CJS_Result CJS_PublicMethods::AFExtractNums(
     CJS_Runtime* pRuntime,
-    const std::vector<v8::Local<v8::Value>>& params) {
-  if (params.size() != 1)
+    pdfium::span<v8::Local<v8::Value>> params) {
+  if (params.size() != 1) {
     return CJS_Result::Failure(JSMessage::kParamError);
+  }
 
-  WideString str = pRuntime->ToWideString(params[0]);
-  if (str.GetLength() > 0 && IsDigitSeparatorOrDecimalMark(str[0]))
+  WideString str = pRuntime->ToWideStringReentrant(params[0]);
+  if (IsDigitSeparatorOrDecimalMark(str.Front())) {  // Front() safe when emtpy.
     str.InsertAtFront(L'0');
+  }
 
   WideString sPart;
   v8::Local<v8::Array> nums = pRuntime->NewArray();
@@ -1440,18 +1539,19 @@ CJS_Result CJS_PublicMethods::AFExtractNums(
     if (FXSYS_IsDecimalDigit(wc)) {
       sPart += wc;
     } else if (sPart.GetLength() > 0) {
-      pRuntime->PutArrayElement(nums, nIndex,
-                                pRuntime->NewString(sPart.AsStringView()));
+      pRuntime->PutArrayElementReentrant(
+          nums, nIndex, pRuntime->NewString(sPart.AsStringView()));
       sPart.clear();
       nIndex++;
     }
   }
   if (sPart.GetLength() > 0) {
-    pRuntime->PutArrayElement(nums, nIndex,
-                              pRuntime->NewString(sPart.AsStringView()));
+    pRuntime->PutArrayElementReentrant(
+        nums, nIndex, pRuntime->NewString(sPart.AsStringView()));
   }
-  if (pRuntime->GetArrayLength(nums) > 0)
+  if (pRuntime->GetArrayLength(nums) > 0) {
     return CJS_Result::Success(nums);
+  }
 
   return CJS_Result::Success(pRuntime->NewUndefined());
 }

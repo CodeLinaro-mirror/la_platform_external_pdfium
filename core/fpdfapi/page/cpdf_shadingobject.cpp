@@ -14,8 +14,8 @@ CPDF_ShadingObject::CPDF_ShadingObject(int32_t content_stream,
                                        RetainPtr<CPDF_ShadingPattern> pattern,
                                        const CFX_Matrix& matrix)
     : CPDF_PageObject(content_stream),
-      m_pShading(std::move(pattern)),
-      m_Matrix(matrix) {}
+      shading_(std::move(pattern)),
+      matrix_(matrix) {}
 
 CPDF_ShadingObject::~CPDF_ShadingObject() = default;
 
@@ -24,31 +24,27 @@ CPDF_PageObject::Type CPDF_ShadingObject::GetType() const {
 }
 
 void CPDF_ShadingObject::Transform(const CFX_Matrix& matrix) {
-  if (m_ClipPath.HasRef())
-    m_ClipPath.Transform(matrix);
+  CPDF_ClipPath& clip_path = mutable_clip_path();
+  if (clip_path.HasRef()) {
+    clip_path.Transform(matrix);
+  }
 
-  m_Matrix.Concat(matrix);
-  if (m_ClipPath.HasRef())
+  matrix_.Concat(matrix);
+  if (clip_path.HasRef()) {
     CalcBoundingBox();
-  else
+  } else {
     SetRect(matrix.TransformRect(GetRect()));
+  }
   SetDirty(true);
-}
-
-bool CPDF_ShadingObject::IsShading() const {
-  return true;
 }
 
 CPDF_ShadingObject* CPDF_ShadingObject::AsShading() {
   return this;
 }
 
-const CPDF_ShadingObject* CPDF_ShadingObject::AsShading() const {
-  return this;
-}
-
 void CPDF_ShadingObject::CalcBoundingBox() {
-  if (!m_ClipPath.HasRef())
+  if (!clip_path().HasRef()) {
     return;
-  SetRect(m_ClipPath.GetClipBox());
+  }
+  SetRect(clip_path().GetClipBox());
 }

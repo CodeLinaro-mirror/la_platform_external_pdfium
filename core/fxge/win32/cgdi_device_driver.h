@@ -9,9 +9,10 @@
 
 #include <windows.h>
 
+#include <optional>
+
 #include "core/fxcrt/retain_ptr.h"
 #include "core/fxge/renderdevicedriver_iface.h"
-#include "third_party/abseil-cpp/absl/types/optional.h"
 
 class CFX_DIBBase;
 
@@ -22,7 +23,12 @@ class CGdiDeviceDriver : public RenderDeviceDriverIface {
 
   // RenderDeviceDriverIface:
   DeviceType GetDeviceType() const override;
-  int GetDeviceCaps(int caps_id) const override;
+  bool RenderCapGetBits() const override;
+  bool RenderCapAlphaImage() const override;
+  int GetPixelWidth() const override;
+  int GetPixelHeight() const override;
+  int GetBitsPerPixel() const override;
+  void Clear(uint32_t color) override;
   void SaveState() override;
   void RestoreState(bool bKeepSaved) override;
   void SetBaseClip(const FX_RECT& rect) override;
@@ -37,46 +43,43 @@ class CGdiDeviceDriver : public RenderDeviceDriverIface {
                 const CFX_GraphStateData* pGraphState,
                 uint32_t fill_color,
                 uint32_t stroke_color,
-                const CFX_FillRenderOptions& fill_options,
-                BlendMode blend_type) override;
-  bool FillRectWithBlend(const FX_RECT& rect,
-                         uint32_t fill_color,
-                         BlendMode blend_type) override;
+                const CFX_FillRenderOptions& fill_options) override;
+  bool FillRect(const FX_RECT& rect, uint32_t fill_color) override;
   bool DrawCosmeticLine(const CFX_PointF& ptMoveTo,
                         const CFX_PointF& ptLineTo,
-                        uint32_t color,
-                        BlendMode blend_type) override;
-  bool GetClipBox(FX_RECT* pRect) override;
+                        uint32_t color) override;
+  FX_RECT GetClipBox() const override;
   bool MultiplyAlpha(float alpha) override;
-  bool MultiplyAlpha(const RetainPtr<CFX_DIBBase>& mask) override;
+  bool MultiplyAlphaMask(RetainPtr<const CFX_DIBitmap> mask) override;
 
   void DrawLine(float x1, float y1, float x2, float y2);
 
-  bool GDI_SetDIBits(const RetainPtr<CFX_DIBBase>& source,
+  bool GDI_SetDIBits(RetainPtr<const CFX_DIBBase> source,
                      const FX_RECT& src_rect,
                      int left,
                      int top);
-  bool GDI_StretchDIBits(const RetainPtr<CFX_DIBBase>& source,
+  bool GDI_StretchDIBits(RetainPtr<const CFX_DIBBase> source,
                          int dest_left,
                          int dest_top,
                          int dest_width,
                          int dest_height,
                          const FXDIB_ResampleOptions& options);
-  bool GDI_StretchBitMask(const RetainPtr<CFX_DIBBase>& source,
+  bool GDI_StretchBitMask(RetainPtr<const CFX_DIBBase> source,
                           int dest_left,
                           int dest_top,
                           int dest_width,
                           int dest_height,
                           uint32_t bitmap_color);
 
-  const HDC m_hDC;
-  bool m_bMetafileDCType;
-  int m_Width;
-  int m_Height;
-  int m_nBitsPerPixel;
-  const DeviceType m_DeviceType;
-  int m_RenderCaps;
-  absl::optional<FX_RECT> m_BaseClipBox;
+  const HDC dc_handle_;
+  bool metafile_dctype_;
+  int width_;
+  int height_;
+  int bits_per_pixel_;
+  const DeviceType device_type_;
+  bool render_cap_get_bits_ = false;
+  bool render_cap_alpha_image_ = false;
+  std::optional<FX_RECT> base_clip_box_;
 };
 
 #endif  // CORE_FXGE_WIN32_CGDI_DEVICE_DRIVER_H_

@@ -7,12 +7,36 @@
 #ifndef CORE_FXCRT_FX_RANDOM_H_
 #define CORE_FXCRT_FX_RANDOM_H_
 
+#include <stddef.h>
 #include <stdint.h>
 
-void* FX_Random_MT_Start(uint32_t dwSeed);
-void FX_Random_MT_Close(void* pContext);
-uint32_t FX_Random_MT_Generate(void* pContext);
+#include <array>
 
-void FX_Random_GenerateMT(uint32_t* pBuffer, int32_t iCount);
+#include "core/fxcrt/span.h"
+
+// A Mersenne Twister (MT) pseudo-random number generator.
+class FX_Random {
+ public:
+  // Using a temporary MT generator, fills `buffer` with random 32-bit unsigned
+  // integers.
+  static void Fill(pdfium::span<uint32_t> buffer);
+
+ private:
+  static constexpr size_t kStateSize = 624;
+  static constexpr size_t kTwistOffset = 397;
+
+  explicit FX_Random(uint32_t seed);
+
+  FX_Random(const FX_Random&) = delete;
+  FX_Random& operator=(const FX_Random&) = delete;
+
+  ~FX_Random();
+
+  // Returns a single random 32-bit unsigned integer.
+  uint32_t Generate();
+
+  uint32_t next_index_ = kStateSize;
+  std::array<uint32_t, kStateSize> state_;
+};
 
 #endif  // CORE_FXCRT_FX_RANDOM_H_

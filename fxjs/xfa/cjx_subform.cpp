@@ -6,9 +6,8 @@
 
 #include "fxjs/xfa/cjx_subform.h"
 
-#include <vector>
-
-#include "fxjs/cfx_v8.h"
+#include "core/fxcrt/span.h"
+#include "fxjs/cfx_isolate_wrapper.h"
 #include "fxjs/fxv8.h"
 #include "fxjs/js_resources.h"
 #include "fxjs/xfa/cfxjse_engine.h"
@@ -35,52 +34,59 @@ bool CJX_Subform::DynamicTypeIs(TypeTag eType) const {
   return eType == static_type__ || ParentType__::DynamicTypeIs(eType);
 }
 
-CJS_Result CJX_Subform::execEvent(
-    CFXJSE_Engine* runtime,
-    const std::vector<v8::Local<v8::Value>>& params) {
-  if (params.size() != 1)
+CJS_Result CJX_Subform::execEvent(CFXJSE_Engine* runtime,
+                                  pdfium::span<v8::Local<v8::Value>> params) {
+  if (params.size() != 1) {
     return CJS_Result::Failure(JSMessage::kParamError);
+  }
 
-  execSingleEventByName(runtime->ToWideString(params[0]).AsStringView(),
-                        XFA_Element::Subform);
+  execSingleEventByName(
+      runtime->ToWideStringReentrant(params[0]).AsStringView(),
+      XFA_Element::Subform);
   return CJS_Result::Success();
 }
 
 CJS_Result CJX_Subform::execInitialize(
     CFXJSE_Engine* runtime,
-    const std::vector<v8::Local<v8::Value>>& params) {
-  if (!params.empty())
+    pdfium::span<v8::Local<v8::Value>> params) {
+  if (!params.empty()) {
     return CJS_Result::Failure(JSMessage::kParamError);
+  }
 
   CXFA_FFNotify* pNotify = GetDocument()->GetNotify();
-  if (pNotify)
+  if (pNotify) {
     pNotify->ExecEventByDeepFirst(GetXFANode(), XFA_EVENT_Initialize, false,
                                   true);
+  }
   return CJS_Result::Success();
 }
 
 CJS_Result CJX_Subform::execCalculate(
     CFXJSE_Engine* runtime,
-    const std::vector<v8::Local<v8::Value>>& params) {
-  if (!params.empty())
+    pdfium::span<v8::Local<v8::Value>> params) {
+  if (!params.empty()) {
     return CJS_Result::Failure(JSMessage::kParamError);
+  }
 
   CXFA_FFNotify* pNotify = GetDocument()->GetNotify();
-  if (pNotify)
+  if (pNotify) {
     pNotify->ExecEventByDeepFirst(GetXFANode(), XFA_EVENT_Calculate, false,
                                   true);
+  }
   return CJS_Result::Success();
 }
 
 CJS_Result CJX_Subform::execValidate(
     CFXJSE_Engine* runtime,
-    const std::vector<v8::Local<v8::Value>>& params) {
-  if (!params.empty())
+    pdfium::span<v8::Local<v8::Value>> params) {
+  if (!params.empty()) {
     return CJS_Result::Failure(JSMessage::kParamError);
+  }
 
   CXFA_FFNotify* pNotify = GetDocument()->GetNotify();
-  if (!pNotify)
+  if (!pNotify) {
     return CJS_Result::Success(runtime->NewBoolean(false));
+  }
 
   XFA_EventError iRet = pNotify->ExecEventByDeepFirst(
       GetXFANode(), XFA_EVENT_Validate, false, true);
@@ -120,8 +126,8 @@ void CJX_Subform::instanceManager(v8::Isolate* pIsolate,
     if (pNode->GetElementType() == XFA_Element::InstanceManager) {
       WideString wsInstMgrName =
           pNode->JSObject()->GetCData(XFA_Attribute::Name);
-      if (wsInstMgrName.GetLength() >= 1 && wsInstMgrName[0] == '_' &&
-          wsInstMgrName.Last(wsInstMgrName.GetLength() - 1) == wsName) {
+      if (wsInstMgrName.GetLength() >= 1 && wsInstMgrName.Front() == '_' &&
+          wsInstMgrName.Substr(1) == wsName) {
         pInstanceMgr = pNode;
       }
       break;

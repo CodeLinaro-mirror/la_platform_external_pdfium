@@ -3,6 +3,8 @@
 // found in the LICENSE file.
 
 #include "core/fpdfdoc/cpdf_nametree.h"
+
+#include "constants/catalog.h"
 #include "core/fpdfapi/parser/cpdf_array.h"
 #include "core/fpdfapi/parser/cpdf_dictionary.h"
 #include "core/fpdfapi/parser/cpdf_number.h"
@@ -13,7 +15,7 @@
 namespace {
 
 void AddNameKeyValue(CPDF_Array* names, const char* key, int value) {
-  names->AppendNew<CPDF_String>(key, false);
+  names->AppendNew<CPDF_String>(key);
   names->AppendNew<CPDF_Number>(value);
 }
 
@@ -22,7 +24,7 @@ void CheckNameKeyValue(const CPDF_Array* names,
                        const char* key,
                        int value) {
   ASSERT_TRUE(names);
-  EXPECT_STREQ(key, names->GetByteStringAt(pair_index * 2).c_str());
+  EXPECT_EQ(key, names->GetByteStringAt(pair_index * 2));
   EXPECT_EQ(value, names->GetIntegerAt(pair_index * 2 + 1));
 }
 
@@ -30,8 +32,8 @@ void AddLimitsArray(CPDF_Dictionary* node,
                     const char* least,
                     const char* greatest) {
   auto limits = node->SetNewFor<CPDF_Array>("Limits");
-  limits->AppendNew<CPDF_String>(least, false);
-  limits->AppendNew<CPDF_String>(greatest, false);
+  limits->AppendNew<CPDF_String>(least);
+  limits->AppendNew<CPDF_String>(greatest);
 }
 
 void CheckLimitsArray(const CPDF_Dictionary* node,
@@ -40,13 +42,15 @@ void CheckLimitsArray(const CPDF_Dictionary* node,
   ASSERT_TRUE(node);
   RetainPtr<const CPDF_Array> limits = node->GetArrayFor("Limits");
   ASSERT_TRUE(limits);
-  EXPECT_EQ(2u, limits->size());
+
+  // Sorted, but not always truncated.
+  EXPECT_GE(limits->size(), 2u);
   RetainPtr<const CPDF_String> left = limits->GetStringAt(0);
-  ASSERT_TRUE(left);
   RetainPtr<const CPDF_String> right = limits->GetStringAt(1);
+  ASSERT_TRUE(left);
   ASSERT_TRUE(right);
-  EXPECT_STREQ(least, left->GetString().c_str());
-  EXPECT_STREQ(greatest, right->GetString().c_str());
+  EXPECT_EQ(least, left->GetString());
+  EXPECT_EQ(greatest, right->GetString());
 }
 
 // Set up a name tree with 3 levels and 5 nodes, per diagram:
@@ -101,14 +105,14 @@ void FillNameTreeDict(CPDF_Dictionary* pRootDict) {
 
 }  // namespace
 
-TEST(cpdf_nametree, GetUnicodeNameWithBOM) {
+TEST(CPDFNameTreeTest, GetUnicodeNameWithBOM) {
   // Set up the root dictionary with a Names array.
   auto pRootDict = pdfium::MakeRetain<CPDF_Dictionary>();
-  auto pNames = pRootDict->SetNewFor<CPDF_Array>("Names");
+  auto pNames = pRootDict->SetNewFor<CPDF_Array>(pdfium::catalog::kNames);
 
   // Add the key "1" (with BOM) and value 100 into the array.
-  constexpr char kData[] = "\xFE\xFF\x00\x31";
-  pNames->AppendNew<CPDF_String>(ByteString(kData, sizeof(kData) - 1), true);
+  static constexpr uint8_t kData[] = {0xFE, 0xFF, 0x00, 0x31};
+  pNames->AppendNew<CPDF_String>(kData, CPDF_String::DataType::kIsHex);
   pNames->AppendNew<CPDF_Number>(100);
 
   // Check that the key is as expected.
@@ -116,7 +120,7 @@ TEST(cpdf_nametree, GetUnicodeNameWithBOM) {
       CPDF_NameTree::CreateForTesting(pRootDict.Get());
   WideString stored_name;
   name_tree->LookupValueAndName(0, &stored_name);
-  EXPECT_STREQ(L"1", stored_name.c_str());
+  EXPECT_EQ(L"1", stored_name);
 
   // Check that the correct value object can be obtained by looking up "1".
   RetainPtr<const CPDF_Number> pNumber = ToNumber(name_tree->LookupValue(L"1"));
@@ -124,35 +128,60 @@ TEST(cpdf_nametree, GetUnicodeNameWithBOM) {
   EXPECT_EQ(100, pNumber->GetInteger());
 }
 
-TEST(cpdf_nametree, GetFromTreeWithLimitsArrayWith4Items) {
-  // After creating a name tree, mutate a /Limits array so it has excess
-  // elements.
+TEST(CPDFNameTreeTest, GetFromTreeWithLimitsArrayWith4Items) {
   auto pRootDict = pdfium::MakeRetain<CPDF_Dictionary>();
   FillNameTreeDict(pRootDict.Get());
   RetainPtr<CPDF_Dictionary> pKid1 =
       pRootDict->GetMutableArrayFor("Kids")->GetMutableDictAt(0);
+
+  // GrandKid2 is an intermediate node.
+  RetainPtr<CPDF_Dictionary> pGrandKid2 =
+      pKid1->GetMutableArrayFor("Kids")->GetMutableDictAt(0);
+  RetainPtr<CPDF_Array> pGrandKid2Limits =
+      pGrandKid2->GetMutableArrayFor("Limits");
+  ASSERT_EQ(2u, pGrandKid2Limits->size());
+  pGrandKid2Limits->AppendNew<CPDF_Number>(5);
+  pGrandKid2Limits->AppendNew<CPDF_Number>(6);
+  ASSERT_EQ(4u, pGrandKid2Limits->size());
+
+  // GrandKid3 is a leaf node.
   RetainPtr<CPDF_Dictionary> pGrandKid3 =
       pKid1->GetMutableArrayFor("Kids")->GetMutableDictAt(1);
-  RetainPtr<CPDF_Array> pLimits = pGrandKid3->GetMutableArrayFor("Limits");
-  ASSERT_EQ(2u, pLimits->size());
-  pLimits->AppendNew<CPDF_Number>(5);
-  pLimits->AppendNew<CPDF_Number>(6);
-  ASSERT_EQ(4u, pLimits->size());
+  RetainPtr<CPDF_Array> pGrandKid3Limits =
+      pGrandKid3->GetMutableArrayFor("Limits");
+  ASSERT_EQ(2u, pGrandKid3Limits->size());
+  pGrandKid3Limits->AppendNew<CPDF_Number>(5);
+  pGrandKid3Limits->AppendNew<CPDF_Number>(6);
+  ASSERT_EQ(4u, pGrandKid3Limits->size());
+
   std::unique_ptr<CPDF_NameTree> name_tree =
       CPDF_NameTree::CreateForTesting(pRootDict.Get());
 
+  // 1. Lookup-only on leaf node: should NOT trim limits.
   RetainPtr<const CPDF_Number> pNumber =
       ToNumber(name_tree->LookupValue(L"9.txt"));
   ASSERT_TRUE(pNumber);
   EXPECT_EQ(999, pNumber->GetInteger());
-  CheckLimitsArray(pKid1.Get(), "1.txt", "9.txt");
-  CheckLimitsArray(pGrandKid3.Get(), "9.txt", "9.txt");
+  EXPECT_EQ(4u, pGrandKid3Limits->size());
+
+  // 2. Lookup-only on intermediate node: should NOT trim limits.
+  pNumber = ToNumber(name_tree->LookupValue(L"2.txt"));
+  ASSERT_TRUE(pNumber);
+  EXPECT_EQ(222, pNumber->GetInteger());
+  EXPECT_EQ(4u, pGrandKid2Limits->size());
+
+  // 3. Insertion: should trim traversed intermediate node limits to 2,
+  // and also leaf node limits to 2 (because it is visited during search).
+  EXPECT_TRUE(name_tree->AddValueAndName(pdfium::MakeRetain<CPDF_Number>(150),
+                                         L"1a.txt"));
+  EXPECT_EQ(2u, pGrandKid2Limits->size());
+  EXPECT_EQ(2u, pGrandKid3Limits->size());
 }
 
-TEST(cpdf_nametree, AddIntoNames) {
+TEST(CPDFNameTreeTest, AddIntoNames) {
   // Set up a name tree with a single Names array.
   auto pRootDict = pdfium::MakeRetain<CPDF_Dictionary>();
-  auto pNames = pRootDict->SetNewFor<CPDF_Array>("Names");
+  auto pNames = pRootDict->SetNewFor<CPDF_Array>(pdfium::catalog::kNames);
   AddNameKeyValue(pNames.Get(), "2.txt", 222);
   AddNameKeyValue(pNames.Get(), "7.txt", 777);
 
@@ -183,10 +212,10 @@ TEST(cpdf_nametree, AddIntoNames) {
   CheckNameKeyValue(pNames.Get(), 4, "9.txt", 999);
 }
 
-TEST(cpdf_nametree, AddIntoEmptyNames) {
+TEST(CPDFNameTreeTest, AddIntoEmptyNames) {
   // Set up a name tree with an empty Names array.
   auto pRootDict = pdfium::MakeRetain<CPDF_Dictionary>();
-  auto pNames = pRootDict->SetNewFor<CPDF_Array>("Names");
+  auto pNames = pRootDict->SetNewFor<CPDF_Array>(pdfium::catalog::kNames);
 
   std::unique_ptr<CPDF_NameTree> name_tree =
       CPDF_NameTree::CreateForTesting(pRootDict.Get());
@@ -218,7 +247,7 @@ TEST(cpdf_nametree, AddIntoEmptyNames) {
   CheckNameKeyValue(pNames.Get(), 3, "9.txt", 999);
 }
 
-TEST(cpdf_nametree, AddIntoKids) {
+TEST(CPDFNameTreeTest, AddIntoKids) {
   auto pRootDict = pdfium::MakeRetain<CPDF_Dictionary>();
   FillNameTreeDict(pRootDict.Get());
   std::unique_ptr<CPDF_NameTree> name_tree =
@@ -293,7 +322,7 @@ TEST(cpdf_nametree, AddIntoKids) {
   CheckNameKeyValue(pNames.Get(), 3, "6.txt", 666);
 }
 
-TEST(cpdf_nametree, DeleteFromKids) {
+TEST(CPDFNameTreeTest, DeleteFromKids) {
   auto pRootDict = pdfium::MakeRetain<CPDF_Dictionary>();
   FillNameTreeDict(pRootDict.Get());
   std::unique_ptr<CPDF_NameTree> name_tree =
@@ -325,7 +354,7 @@ TEST(cpdf_nametree, DeleteFromKids) {
   ASSERT_TRUE(name_tree->LookupValue(L"9.txt"));
   EXPECT_EQ(999, name_tree->LookupValue(L"9.txt")->GetInteger());
   EXPECT_TRUE(name_tree->LookupValueAndName(4, &csName));
-  EXPECT_STREQ(L"9.txt", csName.c_str());
+  EXPECT_EQ(L"9.txt", csName);
   EXPECT_EQ(2u, pKid1->GetArrayFor("Kids")->size());
   EXPECT_TRUE(name_tree->DeleteValueAndName(4));
   EXPECT_EQ(1u, pKid1->GetArrayFor("Kids")->size());
@@ -336,7 +365,7 @@ TEST(cpdf_nametree, DeleteFromKids) {
   ASSERT_TRUE(name_tree->LookupValue(L"2.txt"));
   EXPECT_EQ(222, name_tree->LookupValue(L"2.txt")->GetInteger());
   EXPECT_TRUE(name_tree->LookupValueAndName(1, &csName));
-  EXPECT_STREQ(L"2.txt", csName.c_str());
+  EXPECT_EQ(L"2.txt", csName);
   EXPECT_EQ(4u, pGreatGrandKid4->GetArrayFor("Names")->size());
   EXPECT_TRUE(name_tree->DeleteValueAndName(1));
   EXPECT_EQ(2u, pGreatGrandKid4->GetArrayFor("Names")->size());
@@ -349,7 +378,7 @@ TEST(cpdf_nametree, DeleteFromKids) {
   ASSERT_TRUE(name_tree->LookupValue(L"1.txt"));
   EXPECT_EQ(111, name_tree->LookupValue(L"1.txt")->GetInteger());
   EXPECT_TRUE(name_tree->LookupValueAndName(0, &csName));
-  EXPECT_STREQ(L"1.txt", csName.c_str());
+  EXPECT_EQ(L"1.txt", csName);
   EXPECT_EQ(2u, pGrandKid2->GetArrayFor("Kids")->size());
   EXPECT_TRUE(name_tree->DeleteValueAndName(0));
   EXPECT_EQ(1u, pGrandKid2->GetArrayFor("Kids")->size());
@@ -361,7 +390,7 @@ TEST(cpdf_nametree, DeleteFromKids) {
   ASSERT_TRUE(name_tree->LookupValue(L"3.txt"));
   EXPECT_EQ(333, name_tree->LookupValue(L"3.txt")->GetInteger());
   EXPECT_TRUE(name_tree->LookupValueAndName(0, &csName));
-  EXPECT_STREQ(L"3.txt", csName.c_str());
+  EXPECT_EQ(L"3.txt", csName);
   EXPECT_EQ(4u, pGreatGrandKid5->GetArrayFor("Names")->size());
   EXPECT_TRUE(name_tree->DeleteValueAndName(0));
   EXPECT_EQ(2u, pGreatGrandKid5->GetArrayFor("Names")->size());
@@ -374,7 +403,7 @@ TEST(cpdf_nametree, DeleteFromKids) {
   ASSERT_TRUE(name_tree->LookupValue(L"5.txt"));
   EXPECT_EQ(555, name_tree->LookupValue(L"5.txt")->GetInteger());
   EXPECT_TRUE(name_tree->LookupValueAndName(0, &csName));
-  EXPECT_STREQ(L"5.txt", csName.c_str());
+  EXPECT_EQ(L"5.txt", csName);
   EXPECT_EQ(1u, name_tree->GetRootForTesting()->GetArrayFor("Kids")->size());
   EXPECT_TRUE(name_tree->DeleteValueAndName(0));
   EXPECT_EQ(0u, name_tree->GetRootForTesting()->GetArrayFor("Kids")->size());
