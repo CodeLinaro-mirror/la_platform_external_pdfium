@@ -3,13 +3,14 @@
 // found in the LICENSE file.
 
 #include <string>
+#include <type_traits>
 
 #include "build/build_config.h"
 #include "core/fpdfapi/parser/cpdf_dictionary.h"
 #include "core/fpdfapi/parser/cpdf_document.h"
 #include "core/fpdfapi/parser/cpdf_parser.h"
 #include "core/fxcrt/fx_system.h"
-#include "core/fxge/cfx_defaultrenderdevice.h"
+#include "core/fxge/cfx_renderdevice.h"
 #include "public/cpp/fpdf_scopers.h"
 #include "public/fpdf_edit.h"
 #include "public/fpdf_save.h"
@@ -43,25 +44,22 @@ class CPDFSecurityHandlerEmbedderTest : public EmbedderTest {
   void OpenAndVerifyHelloWorldDocumentWithPassword(const char* filename,
                                                    const char* password) {
     ASSERT_TRUE(OpenDocumentWithPassword(filename, password));
-    FPDF_PAGE page = LoadPage(0);
-    VerifyHelloWorldPage(page);
-    UnloadPage(page);
+    ScopedPage page = LoadScopedPage(0);
+    VerifyHelloWorldPage(page.get());
   }
 
   void VerifySavedHelloWorldDocumentWithPassword(const char* password) {
-    ASSERT_TRUE(OpenSavedDocumentWithPassword(password));
-    FPDF_PAGE page = LoadSavedPage(0);
-    VerifyHelloWorldPage(page);
-    CloseSavedPage(page);
-    CloseSavedDocument();
+    ScopedSavedDoc doc = OpenScopedSavedDocumentWithPassword(password);
+    ASSERT_TRUE(doc);
+    ScopedSavedPage page = LoadScopedSavedPage(0);
+    VerifyHelloWorldPage(page.get());
   }
 
   void VerifySavedModifiedHelloWorldDocumentWithPassword(const char* password) {
-    ASSERT_TRUE(OpenSavedDocumentWithPassword(password));
-    FPDF_PAGE page = LoadSavedPage(0);
-    VerifyModifiedHelloWorldPage(page);
-    CloseSavedPage(page);
-    CloseSavedDocument();
+    ScopedSavedDoc doc = OpenScopedSavedDocumentWithPassword(password);
+    ASSERT_TRUE(doc);
+    ScopedSavedPage page = LoadScopedSavedPage(0);
+    VerifyModifiedHelloWorldPage(page.get());
   }
 
   void RemoveTrailerIdFromDocument() {
@@ -78,15 +76,14 @@ class CPDFSecurityHandlerEmbedderTest : public EmbedderTest {
   }
 
   void RemoveGoodbyeObject() {
-    FPDF_PAGE page = LoadPage(0);
+    ScopedPage page = LoadScopedPage(0);
     {
-      ScopedFPDFPageObject goodbye_object(FPDFPage_GetObject(page, 1));
+      ScopedFPDFPageObject goodbye_object(FPDFPage_GetObject(page.get(), 1));
       ASSERT_TRUE(goodbye_object);
-      ASSERT_TRUE(FPDFPage_RemoveObject(page, goodbye_object.get()));
+      ASSERT_TRUE(FPDFPage_RemoveObject(page.get(), goodbye_object.get()));
     }
-    ASSERT_TRUE(FPDFPage_GenerateContent(page));
-    VerifyModifiedHelloWorldPage(page);
-    UnloadPage(page);
+    ASSERT_TRUE(FPDFPage_GenerateContent(page.get()));
+    VerifyModifiedHelloWorldPage(page.get());
   }
 
  private:
@@ -94,26 +91,31 @@ class CPDFSecurityHandlerEmbedderTest : public EmbedderTest {
     ASSERT_TRUE(page);
 
     ScopedFPDFBitmap page_bitmap = RenderPage(page);
-    CompareBitmap(page_bitmap.get(), 200, 200, pdfium::HelloWorldChecksum());
+    CompareBitmapWithExpectationSuffix(page_bitmap.get(),
+                                       pdfium::kHelloWorldPng);
   }
 
   void VerifyModifiedHelloWorldPage(FPDF_PAGE page) {
     ASSERT_TRUE(page);
 
     ScopedFPDFBitmap page_bitmap = RenderPage(page);
-    CompareBitmap(page_bitmap.get(), 200, 200,
-                  pdfium::HelloWorldRemovedChecksum());
+    CompareBitmapWithExpectationSuffix(page_bitmap.get(),
+                                       pdfium::kHelloWorldRemovedPng);
   }
 };
 
 TEST_F(CPDFSecurityHandlerEmbedderTest, Unencrypted) {
   ASSERT_TRUE(OpenDocument("about_blank.pdf"));
+  // parser is missing a security handler, so always results in 0xFFFFFFFF
   EXPECT_EQ(0xFFFFFFFF, FPDF_GetDocPermissions(document()));
+  EXPECT_EQ(0xFFFFFFFF, FPDF_GetDocUserPermissions(document()));
 }
 
 TEST_F(CPDFSecurityHandlerEmbedderTest, UnencryptedWithPassword) {
   ASSERT_TRUE(OpenDocumentWithPassword("about_blank.pdf", "foobar"));
+  // parser is missing a security handler, so always results in 0xFFFFFFFF
   EXPECT_EQ(0xFFFFFFFF, FPDF_GetDocPermissions(document()));
+  EXPECT_EQ(0xFFFFFFFF, FPDF_GetDocUserPermissions(document()));
 }
 
 TEST_F(CPDFSecurityHandlerEmbedderTest, NoPassword) {
@@ -127,45 +129,37 @@ TEST_F(CPDFSecurityHandlerEmbedderTest, BadPassword) {
 TEST_F(CPDFSecurityHandlerEmbedderTest, UserPassword) {
   ASSERT_TRUE(OpenDocumentWithPassword("encrypted.pdf", "1234"));
   EXPECT_EQ(0xFFFFF2C0, FPDF_GetDocPermissions(document()));
+  EXPECT_EQ(0xFFFFF2C0, FPDF_GetDocUserPermissions(document()));
 }
 
 TEST_F(CPDFSecurityHandlerEmbedderTest, OwnerPassword) {
   ASSERT_TRUE(OpenDocumentWithPassword("encrypted.pdf", "5678"));
   EXPECT_EQ(0xFFFFFFFC, FPDF_GetDocPermissions(document()));
+  EXPECT_EQ(0xFFFFF2C0, FPDF_GetDocUserPermissions(document()));
 }
 
 TEST_F(CPDFSecurityHandlerEmbedderTest, PasswordAfterGenerateSave) {
-  const char* checksum = []() {
-    if (CFX_DefaultRenderDevice::SkiaIsDefaultRenderer()) {
-      return "ad97491cab71c02f1f4ef5ba0a7b5593";
-    }
-#if BUILDFLAG(IS_APPLE)
-    return "2a308e8cc20a6221112c387d122075a8";
-#else
-    return "9fe7eef8e51d15a604001854be6ed1ee";
-#endif  // BUILDFLAG(IS_APPLE)
-  }();
+  constexpr char kBasename[] = "encrypted";
   {
     ASSERT_TRUE(OpenDocumentWithOptions("encrypted.pdf", "5678",
                                         LinearizeOption::kMustLinearize,
                                         JavaScriptOption::kEnableJavaScript));
-    FPDF_PAGE page = LoadPage(0);
+    ScopedPage page = LoadScopedPage(0);
     ASSERT_TRUE(page);
     FPDF_PAGEOBJECT red_rect = FPDFPageObj_CreateNewRect(10, 10, 20, 20);
     ASSERT_TRUE(red_rect);
     EXPECT_TRUE(FPDFPageObj_SetFillColor(red_rect, 255, 0, 0, 255));
     EXPECT_TRUE(FPDFPath_SetDrawMode(red_rect, FPDF_FILLMODE_ALTERNATE, 0));
-    FPDFPage_InsertObject(page, red_rect);
-    ScopedFPDFBitmap bitmap = RenderLoadedPage(page);
-    CompareBitmap(bitmap.get(), 612, 792, checksum);
-    EXPECT_TRUE(FPDFPage_GenerateContent(page));
+    FPDFPage_InsertObject(page.get(), red_rect);
+    ScopedFPDFBitmap bitmap = RenderLoadedPage(page.get());
+    CompareBitmapWithExpectationSuffix(bitmap.get(), kBasename);
+    EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
     SetWholeFileAvailable();
     EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
-    UnloadPage(page);
   }
   std::string new_file = GetString();
-  FPDF_FILEACCESS file_access;
-  memset(&file_access, 0, sizeof(file_access));
+  FPDF_FILEACCESS file_access = {};  // Aggregate initialization.
+  static_assert(std::is_aggregate_v<decltype(file_access)>);
   file_access.m_FileLen = new_file.size();
   file_access.m_GetBlock = GetBlockFromString;
   file_access.m_Param = &new_file;
@@ -177,14 +171,12 @@ TEST_F(CPDFSecurityHandlerEmbedderTest, PasswordAfterGenerateSave) {
   } tests[] = {{"1234", 0xFFFFF2C0}, {"5678", 0xFFFFFFFC}};
 
   for (const auto& test : tests) {
-    ASSERT_TRUE(OpenSavedDocumentWithPassword(test.password));
-    FPDF_PAGE page = LoadSavedPage(0);
+    ScopedSavedDoc doc = OpenScopedSavedDocumentWithPassword(test.password);
+    ASSERT_TRUE(doc);
+    ScopedSavedPage page = LoadScopedSavedPage(0);
     ASSERT_TRUE(page);
-    VerifySavedRendering(page, 612, 792, checksum);
+    VerifySavedRenderingWithExpectationSuffix(page.get(), kBasename);
     EXPECT_EQ(test.permissions, FPDF_GetDocPermissions(saved_document()));
-
-    CloseSavedPage(page);
-    CloseSavedDocument();
   }
 }
 
@@ -206,13 +198,13 @@ TEST_F(CPDFSecurityHandlerEmbedderTest, UserPasswordVersion5) {
   EXPECT_EQ(0xFFFFFFFC, FPDF_GetDocPermissions(document()));
 }
 
-// Should not crash. https://crbug.com/pdfium/1436
+// Should not crash. https://crbug.com/42270437
 TEST_F(CPDFSecurityHandlerEmbedderTest, BadOkeyVersion2) {
   EXPECT_FALSE(
       OpenDocumentWithPassword("encrypted_hello_world_r2_bad_okey.pdf", "a"));
 }
 
-// Should not crash. https://crbug.com/pdfium/1436
+// Should not crash. https://crbug.com/42270437
 TEST_F(CPDFSecurityHandlerEmbedderTest, BadOkeyVersion3) {
   EXPECT_FALSE(
       OpenDocumentWithPassword("encrypted_hello_world_r3_bad_okey.pdf", "a"));
@@ -666,4 +658,9 @@ TEST_F(CPDFSecurityHandlerEmbedderTest, UserPasswordVersion6Latin1) {
 
 TEST_F(CPDFSecurityHandlerEmbedderTest, Bug1124998) {
   OpenAndVerifyHelloWorldDocumentWithPassword("bug_1124998.pdf", "test");
+}
+
+TEST_F(CPDFSecurityHandlerEmbedderTest, Bug424613308) {
+  // Test passes if CHECK() does not fail.
+  ASSERT_FALSE(OpenDocument("bug_424613308.pdf"));
 }

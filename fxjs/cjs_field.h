@@ -9,6 +9,7 @@
 
 #include <vector>
 
+#include "core/fxcrt/span.h"
 #include "fxjs/cjs_document.h"
 #include "fxjs/cjs_object.h"
 #include "fxjs/js_define.h"
@@ -37,7 +38,7 @@ class CJS_Field final : public CJS_Object {
   CJS_Field(v8::Local<v8::Object> pObject, CJS_Runtime* pRuntime);
   ~CJS_Field() override;
 
-  bool AttachField(CJS_Document* pDocument, const WideString& csFieldName);
+  bool AttachField(CJS_Document* document, const WideString& csFieldName);
 
   JS_STATIC_PROP(alignment, alignment, CJS_Field)
   JS_STATIC_PROP(borderStyle, border_style, CJS_Field)
@@ -292,62 +293,59 @@ class CJS_Field final : public CJS_Object {
   CJS_Result get_source(CJS_Runtime* pRuntime);
   CJS_Result set_source(CJS_Runtime* pRuntime, v8::Local<v8::Value> vp);
 
-  CJS_Result browseForFileToSubmit(
-      CJS_Runtime* pRuntime,
-      const std::vector<v8::Local<v8::Value>>& params);
+  CJS_Result browseForFileToSubmit(CJS_Runtime* pRuntime,
+                                   pdfium::span<v8::Local<v8::Value>> params);
   CJS_Result buttonGetCaption(CJS_Runtime* pRuntime,
-                              const std::vector<v8::Local<v8::Value>>& params);
+                              pdfium::span<v8::Local<v8::Value>> params);
   CJS_Result buttonGetIcon(CJS_Runtime* pRuntime,
-                           const std::vector<v8::Local<v8::Value>>& params);
+                           pdfium::span<v8::Local<v8::Value>> params);
   CJS_Result buttonImportIcon(CJS_Runtime* pRuntime,
-                              const std::vector<v8::Local<v8::Value>>& params);
+                              pdfium::span<v8::Local<v8::Value>> params);
   CJS_Result buttonSetCaption(CJS_Runtime* pRuntime,
-                              const std::vector<v8::Local<v8::Value>>& params);
+                              pdfium::span<v8::Local<v8::Value>> params);
   CJS_Result buttonSetIcon(CJS_Runtime* pRuntime,
-                           const std::vector<v8::Local<v8::Value>>& params);
+                           pdfium::span<v8::Local<v8::Value>> params);
   CJS_Result checkThisBox(CJS_Runtime* pRuntime,
-                          const std::vector<v8::Local<v8::Value>>& params);
+                          pdfium::span<v8::Local<v8::Value>> params);
   CJS_Result clearItems(CJS_Runtime* pRuntime,
-                        const std::vector<v8::Local<v8::Value>>& params);
+                        pdfium::span<v8::Local<v8::Value>> params);
   CJS_Result defaultIsChecked(CJS_Runtime* pRuntime,
-                              const std::vector<v8::Local<v8::Value>>& params);
+                              pdfium::span<v8::Local<v8::Value>> params);
   CJS_Result deleteItemAt(CJS_Runtime* pRuntime,
-                          const std::vector<v8::Local<v8::Value>>& params);
+                          pdfium::span<v8::Local<v8::Value>> params);
   CJS_Result getArray(CJS_Runtime* pRuntime,
-                      const std::vector<v8::Local<v8::Value>>& params);
+                      pdfium::span<v8::Local<v8::Value>> params);
   CJS_Result getItemAt(CJS_Runtime* pRuntime,
-                       const std::vector<v8::Local<v8::Value>>& params);
+                       pdfium::span<v8::Local<v8::Value>> params);
   CJS_Result getLock(CJS_Runtime* pRuntime,
-                     const std::vector<v8::Local<v8::Value>>& params);
+                     pdfium::span<v8::Local<v8::Value>> params);
   CJS_Result insertItemAt(CJS_Runtime* pRuntime,
-                          const std::vector<v8::Local<v8::Value>>& params);
+                          pdfium::span<v8::Local<v8::Value>> params);
   CJS_Result isBoxChecked(CJS_Runtime* pRuntime,
-                          const std::vector<v8::Local<v8::Value>>& params);
+                          pdfium::span<v8::Local<v8::Value>> params);
   CJS_Result isDefaultChecked(CJS_Runtime* pRuntime,
-                              const std::vector<v8::Local<v8::Value>>& params);
+                              pdfium::span<v8::Local<v8::Value>> params);
   CJS_Result setAction(CJS_Runtime* pRuntime,
-                       const std::vector<v8::Local<v8::Value>>& params);
+                       pdfium::span<v8::Local<v8::Value>> params);
   CJS_Result setFocus(CJS_Runtime* pRuntime,
-                      const std::vector<v8::Local<v8::Value>>& params);
+                      pdfium::span<v8::Local<v8::Value>> params);
   CJS_Result setItems(CJS_Runtime* pRuntime,
-                      const std::vector<v8::Local<v8::Value>>& params);
+                      pdfium::span<v8::Local<v8::Value>> params);
   CJS_Result setLock(CJS_Runtime* pRuntime,
-                     const std::vector<v8::Local<v8::Value>>& params);
+                     pdfium::span<v8::Local<v8::Value>> params);
   CJS_Result signatureGetModifications(
       CJS_Runtime* pRuntime,
-      const std::vector<v8::Local<v8::Value>>& params);
-  CJS_Result signatureGetSeedValue(
-      CJS_Runtime* pRuntime,
-      const std::vector<v8::Local<v8::Value>>& params);
+      pdfium::span<v8::Local<v8::Value>> params);
+  CJS_Result signatureGetSeedValue(CJS_Runtime* pRuntime,
+                                   pdfium::span<v8::Local<v8::Value>> params);
   CJS_Result signatureInfo(CJS_Runtime* pRuntime,
-                           const std::vector<v8::Local<v8::Value>>& params);
-  CJS_Result signatureSetSeedValue(
-      CJS_Runtime* pRuntime,
-      const std::vector<v8::Local<v8::Value>>& params);
+                           pdfium::span<v8::Local<v8::Value>> params);
+  CJS_Result signatureSetSeedValue(CJS_Runtime* pRuntime,
+                                   pdfium::span<v8::Local<v8::Value>> params);
   CJS_Result signatureSign(CJS_Runtime* pRuntime,
-                           const std::vector<v8::Local<v8::Value>>& params);
+                           pdfium::span<v8::Local<v8::Value>> params);
   CJS_Result signatureValidate(CJS_Runtime* pRuntime,
-                               const std::vector<v8::Local<v8::Value>>& params);
+                               pdfium::span<v8::Local<v8::Value>> params);
 
   std::vector<CPDF_FormField*> GetFormFields() const;
   CPDF_FormField* GetFirstFormField() const;
@@ -363,12 +361,12 @@ class CJS_Field final : public CJS_Object {
                                 const std::vector<WideString>& array);
   void DoDelay();
 
-  ObservedPtr<CJS_Document> m_pJSDoc;
-  ObservedPtr<CPDFSDK_FormFillEnvironment> m_pFormFillEnv;
-  WideString m_FieldName;
-  int m_nFormControlIndex = -1;
-  bool m_bCanSet = false;
-  bool m_bDelay = false;
+  ObservedPtr<CJS_Document> js_doc_;
+  ObservedPtr<CPDFSDK_FormFillEnvironment> form_fill_env_;
+  WideString field_name_;
+  int form_control_index_ = -1;
+  bool can_set_ = false;
+  bool delay_ = false;
 };
 
 #endif  // FXJS_CJS_FIELD_H_

@@ -10,9 +10,9 @@
 #include "core/fpdfapi/page/cpdf_path.h"
 #include "core/fpdfapi/page/cpdf_pathobject.h"
 #include "core/fxcrt/fx_system.h"
+#include "core/fxcrt/span.h"
 #include "core/fxcrt/stl_util.h"
 #include "fpdfsdk/cpdfsdk_helpers.h"
-#include "third_party/base/containers/span.h"
 
 // These checks are here because core/ and public/ cannot depend on each other.
 static_assert(static_cast<int>(CFX_GraphStateData::LineCap::kButt) ==
@@ -58,7 +58,7 @@ FPDF_EXPORT FPDF_PAGEOBJECT FPDF_CALLCONV FPDFPageObj_CreateNewPath(float x,
                                                                     float y) {
   auto pPathObj = std::make_unique<CPDF_PathObject>();
   pPathObj->path().AppendPoint(CFX_PointF(x, y), CFX_Path::Point::Type::kMove);
-  pPathObj->DefaultStates();
+  pPathObj->SetDefaultStates();
 
   // Caller takes ownership.
   return FPDFPageObjectFromCPDFPageObject(pPathObj.release());
@@ -70,7 +70,7 @@ FPDF_EXPORT FPDF_PAGEOBJECT FPDF_CALLCONV FPDFPageObj_CreateNewRect(float x,
                                                                     float h) {
   auto pPathObj = std::make_unique<CPDF_PathObject>();
   pPathObj->path().AppendRect(x, y, x + w, y + h);
-  pPathObj->DefaultStates();
+  pPathObj->SetDefaultStates();
 
   // Caller takes ownership.
   return FPDFPageObjectFromCPDFPageObject(pPathObj.release());
@@ -78,20 +78,23 @@ FPDF_EXPORT FPDF_PAGEOBJECT FPDF_CALLCONV FPDFPageObj_CreateNewRect(float x,
 
 FPDF_EXPORT int FPDF_CALLCONV FPDFPath_CountSegments(FPDF_PAGEOBJECT path) {
   auto* pPathObj = CPDFPathObjectFromFPDFPageObject(path);
-  if (!pPathObj)
+  if (!pPathObj) {
     return -1;
+  }
   return fxcrt::CollectionSize<int>(pPathObj->path().GetPoints());
 }
 
 FPDF_EXPORT FPDF_PATHSEGMENT FPDF_CALLCONV
 FPDFPath_GetPathSegment(FPDF_PAGEOBJECT path, int index) {
   auto* pPathObj = CPDFPathObjectFromFPDFPageObject(path);
-  if (!pPathObj)
+  if (!pPathObj) {
     return nullptr;
+  }
 
   pdfium::span<const CFX_Path::Point> points = pPathObj->path().GetPoints();
-  if (!fxcrt::IndexInBounds(points, index))
+  if (!fxcrt::IndexInBounds(points, index)) {
     return nullptr;
+  }
 
   return FPDFPathSegmentFromFXPathPoint(&points[index]);
 }
@@ -100,8 +103,9 @@ FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV FPDFPath_MoveTo(FPDF_PAGEOBJECT path,
                                                     float x,
                                                     float y) {
   auto* pPathObj = CPDFPathObjectFromFPDFPageObject(path);
-  if (!pPathObj)
+  if (!pPathObj) {
     return false;
+  }
 
   pPathObj->path().AppendPoint(CFX_PointF(x, y), CFX_Path::Point::Type::kMove);
   pPathObj->SetDirty(true);
@@ -112,8 +116,9 @@ FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV FPDFPath_LineTo(FPDF_PAGEOBJECT path,
                                                     float x,
                                                     float y) {
   auto* pPathObj = CPDFPathObjectFromFPDFPageObject(path);
-  if (!pPathObj)
+  if (!pPathObj) {
     return false;
+  }
 
   pPathObj->path().AppendPoint(CFX_PointF(x, y), CFX_Path::Point::Type::kLine);
   pPathObj->SetDirty(true);
@@ -128,8 +133,9 @@ FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV FPDFPath_BezierTo(FPDF_PAGEOBJECT path,
                                                       float x3,
                                                       float y3) {
   auto* pPathObj = CPDFPathObjectFromFPDFPageObject(path);
-  if (!pPathObj)
+  if (!pPathObj) {
     return false;
+  }
 
   CPDF_Path& cpath = pPathObj->path();
   cpath.AppendPoint(CFX_PointF(x1, y1), CFX_Path::Point::Type::kBezier);
@@ -139,14 +145,56 @@ FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV FPDFPath_BezierTo(FPDF_PAGEOBJECT path,
   return true;
 }
 
+FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV
+FPDFPath_GetBezierControlPoints(FPDF_PAGEOBJECT path,
+                                size_t index,
+                                FS_POINTF* first_control_point,
+                                FS_POINTF* second_control_point) {
+  auto* path_object = CPDFPathObjectFromFPDFPageObject(path);
+  if (!path_object || !first_control_point || !second_control_point) {
+    return false;
+  }
+
+  pdfium::span<const CFX_Path::Point> points = path_object->path().GetPoints();
+  if (index >= points.size()) {
+    return false;
+  }
+
+  const CFX_Path::Point& path_point = points[index];
+  if (path_point.type_ != CFX_Path::Point::Type::kBezier) {
+    return false;
+  }
+
+  // Consecutive cubic curves are stored as runs of three Bezier points, with
+  // the endpoint last in each group. Find the start of the run to determine
+  // whether `index` refers to an endpoint.
+  size_t run_start_index = index;
+  while (run_start_index > 0 &&
+         points[run_start_index - 1].type_ == CFX_Path::Point::Type::kBezier) {
+    --run_start_index;
+  }
+
+  if ((index - run_start_index) % 3 != 2u) {
+    return false;
+  }
+
+  first_control_point->x = points[index - 2].point_.x;
+  first_control_point->y = points[index - 2].point_.y;
+  second_control_point->x = points[index - 1].point_.x;
+  second_control_point->y = points[index - 1].point_.y;
+  return true;
+}
+
 FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV FPDFPath_Close(FPDF_PAGEOBJECT path) {
   auto* pPathObj = CPDFPathObjectFromFPDFPageObject(path);
-  if (!pPathObj)
+  if (!pPathObj) {
     return false;
+  }
 
   CPDF_Path& cpath = pPathObj->path();
-  if (cpath.GetPoints().empty())
+  if (cpath.GetPoints().empty()) {
     return false;
+  }
 
   cpath.ClosePath();
   pPathObj->SetDirty(true);
@@ -157,16 +205,18 @@ FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV FPDFPath_SetDrawMode(FPDF_PAGEOBJECT path,
                                                          int fillmode,
                                                          FPDF_BOOL stroke) {
   auto* pPathObj = CPDFPathObjectFromFPDFPageObject(path);
-  if (!pPathObj)
+  if (!pPathObj) {
     return false;
+  }
 
   pPathObj->set_stroke(!!stroke);
-  if (fillmode == FPDF_FILLMODE_ALTERNATE)
+  if (fillmode == FPDF_FILLMODE_ALTERNATE) {
     pPathObj->set_alternate_filltype();
-  else if (fillmode == FPDF_FILLMODE_WINDING)
+  } else if (fillmode == FPDF_FILLMODE_WINDING) {
     pPathObj->set_winding_filltype();
-  else
+  } else {
     pPathObj->set_no_filltype();
+  }
   pPathObj->SetDirty(true);
   return true;
 }
@@ -175,15 +225,17 @@ FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV FPDFPath_GetDrawMode(FPDF_PAGEOBJECT path,
                                                          int* fillmode,
                                                          FPDF_BOOL* stroke) {
   auto* pPathObj = CPDFPathObjectFromFPDFPageObject(path);
-  if (!pPathObj || !fillmode || !stroke)
+  if (!pPathObj || !fillmode || !stroke) {
     return false;
+  }
 
-  if (pPathObj->has_alternate_filltype())
+  if (pPathObj->has_alternate_filltype()) {
     *fillmode = FPDF_FILLMODE_ALTERNATE;
-  else if (pPathObj->has_winding_filltype())
+  } else if (pPathObj->has_winding_filltype()) {
     *fillmode = FPDF_FILLMODE_WINDING;
-  else
+  } else {
     *fillmode = FPDF_FILLMODE_NONE;
+  }
 
   *stroke = pPathObj->stroke();
   return true;
@@ -192,23 +244,24 @@ FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV FPDFPath_GetDrawMode(FPDF_PAGEOBJECT path,
 FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV
 FPDFPathSegment_GetPoint(FPDF_PATHSEGMENT segment, float* x, float* y) {
   auto* pPathPoint = FXPathPointFromFPDFPathSegment(segment);
-  if (!pPathPoint || !x || !y)
+  if (!pPathPoint || !x || !y) {
     return false;
+  }
 
-  *x = pPathPoint->m_Point.x;
-  *y = pPathPoint->m_Point.y;
+  *x = pPathPoint->point_.x;
+  *y = pPathPoint->point_.y;
   return true;
 }
 
 FPDF_EXPORT int FPDF_CALLCONV
 FPDFPathSegment_GetType(FPDF_PATHSEGMENT segment) {
   auto* pPathPoint = FXPathPointFromFPDFPathSegment(segment);
-  return pPathPoint ? static_cast<int>(pPathPoint->m_Type)
+  return pPathPoint ? static_cast<int>(pPathPoint->type_)
                     : FPDF_SEGMENT_UNKNOWN;
 }
 
 FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV
 FPDFPathSegment_GetClose(FPDF_PATHSEGMENT segment) {
   auto* pPathPoint = FXPathPointFromFPDFPathSegment(segment);
-  return pPathPoint && pPathPoint->m_CloseFigure;
+  return pPathPoint && pPathPoint->close_figure_;
 }

@@ -9,34 +9,33 @@
 
 #include <stdint.h>
 
-#include "build/build_config.h"
-#include "core/fpdfapi/font/cpdf_simplefont.h"
-#include "core/fxcrt/retain_ptr.h"
-#include "core/fxge/cfx_fontmapper.h"
+#include <array>
 
-class CPDF_Type1Font final : public CPDF_SimpleFont {
+#include "build/build_config.h"
+#include "core/fpdfapi/font/cpdf_facebasedsimplefont.h"
+#include "core/fxcrt/retain_ptr.h"
+#include "core/fxge/cfx_standardfont.h"
+
+class CPDF_Type1Font final : public CPDF_FaceBasedSimpleFont {
  public:
   CONSTRUCT_VIA_MAKE_RETAIN;
   ~CPDF_Type1Font() override;
 
   // CPDF_Font:
-  bool IsType1Font() const override;
-  const CPDF_Type1Font* AsType1Font() const override;
   CPDF_Type1Font* AsType1Font() override;
 #if BUILDFLAG(IS_APPLE)
   int GlyphFromCharCodeExt(uint32_t charcode) override;
 #endif
 
-  bool IsBase14Font() const { return m_Base14Font.has_value(); }
+  bool IsBase14Font() const { return base14_font_.has_value(); }
 
  private:
-  CPDF_Type1Font(CPDF_Document* pDocument,
-                 RetainPtr<CPDF_Dictionary> pFontDict);
+  CPDF_Type1Font(CPDF_Document* document, RetainPtr<CPDF_Dictionary> font_dict);
 
   // CPDF_Font:
   bool Load() override;
 
-  // CPDF_SimpleFont:
+  // CPDF_FaceBasedSimpleFont:
   void LoadGlyphMap() override;
 
   bool IsSymbolicFont() const;
@@ -46,10 +45,10 @@ class CPDF_Type1Font final : public CPDF_SimpleFont {
   void SetExtGID(const char* name, uint32_t charcode);
   void CalcExtGID(uint32_t charcode);
 
-  uint16_t m_ExtGID[kInternalTableSize];
+  std::array<uint16_t, kInternalTableSize> ext_gid_;
 #endif
 
-  absl::optional<CFX_FontMapper::StandardFont> m_Base14Font;
+  std::optional<CFX_StandardFont::Index> base14_font_;
 };
 
 #endif  // CORE_FPDFAPI_FONT_CPDF_TYPE1FONT_H_

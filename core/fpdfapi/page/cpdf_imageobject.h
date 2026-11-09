@@ -23,23 +23,23 @@ class CPDF_ImageObject final : public CPDF_PageObject {
   // CPDF_PageObject
   Type GetType() const override;
   void Transform(const CFX_Matrix& matrix) override;
-  bool IsImage() const override;
   CPDF_ImageObject* AsImage() override;
-  const CPDF_ImageObject* AsImage() const override;
 
   void CalcBoundingBox();
   void SetImage(RetainPtr<CPDF_Image> pImage);
   RetainPtr<CPDF_Image> GetImage() const;
   RetainPtr<CFX_DIBitmap> GetIndependentBitmap() const;
 
+  void SetInitialImageMatrix(const CFX_Matrix& matrix);
+
   void SetImageMatrix(const CFX_Matrix& matrix);
-  const CFX_Matrix& matrix() const { return m_Matrix; }
+  const CFX_Matrix& matrix() const { return matrix_; }
 
  private:
   void MaybePurgeCache();
 
-  CFX_Matrix m_Matrix;
-  RetainPtr<CPDF_Image> m_pImage;
+  CFX_Matrix matrix_;
+  RetainPtr<CPDF_Image> image_;
 };
 
 #endif  // CORE_FPDFAPI_PAGE_CPDF_IMAGEOBJECT_H_

@@ -4,6 +4,7 @@
 
 #include "testing/test_fonts.h"
 
+#include <memory>
 #include <set>
 #include <utility>
 
@@ -32,11 +33,13 @@ ByteString RenameFontForTesting(const ByteString& face) {
     return face;
   }
 
-  if (face.Contains("Bold"))
+  if (face.Contains("Bold")) {
     result += " Bold";
+  }
 
-  if (face.Contains("Italic") || face.Contains("Oblique"))
+  if (face.Contains("Italic") || face.Contains("Oblique")) {
     result += " Italic";
+  }
 
   return result;
 }
@@ -46,17 +49,18 @@ class SystemFontInfoWrapper : public SystemFontInfoIface {
  public:
   explicit SystemFontInfoWrapper(std::unique_ptr<SystemFontInfoIface> impl)
       : impl_(std::move(impl)) {}
-  ~SystemFontInfoWrapper() { CHECK(active_fonts_.empty()); }
+  ~SystemFontInfoWrapper() override { CHECK(active_fonts_.empty()); }
 
-  bool EnumFontList(CFX_FontMapper* pMapper) override {
-    return impl_->EnumFontList(pMapper);
+  void EnumFontList(CFX_FontMapper* pMapper) override {
+    impl_->EnumFontList(pMapper);
   }
-  void* MapFont(int weight,
+  void* MapFont(CFX_FontMapper* mapper,
+                int weight,
                 bool bItalic,
                 FX_Charset charset,
                 int pitch_family,
                 const ByteString& face) override {
-    void* font = impl_->MapFont(weight, bItalic, charset, pitch_family,
+    void* font = impl_->MapFont(mapper, weight, bItalic, charset, pitch_family,
                                 RenameFontForTesting(face));
     if (font) {
       bool inserted = active_fonts_.insert(font).second;
@@ -92,13 +96,14 @@ class SystemFontInfoWrapper : public SystemFontInfoIface {
 }  // namespace
 
 TestFonts::TestFonts() {
-  if (!PathService::GetExecutableDir(&font_path_))
+  font_path_ = PathService::GetExecutableDir();
+  if (font_path_.empty()) {
     return;
+  }
   font_path_.push_back(PATH_SEPARATOR);
   font_path_.append("test_fonts");
-  font_paths_ = std::make_unique<const char*[]>(2);
-  font_paths_[0] = font_path_.c_str();
-  font_paths_[1] = nullptr;
+  font_paths_.push_back(font_path_.c_str());
+  font_paths_.push_back(nullptr);
 }
 
 TestFonts::~TestFonts() = default;
@@ -107,6 +112,18 @@ void TestFonts::InstallFontMapper() {
   auto* font_mapper = CFX_GEModule::Get()->GetFontMgr()->GetBuiltinMapper();
   font_mapper->SetSystemFontInfo(std::make_unique<SystemFontInfoWrapper>(
       font_mapper->TakeSystemFontInfo()));
+}
+
+std::optional<pdfium::span<const char* const>> TestFonts::FontPathsSpan()
+    const {
+  if (font_path_.empty()) {
+    return std::nullopt;
+  }
+  auto font_span = pdfium::span<const char* const>(font_paths_);
+  if (font_span.empty()) {
+    return font_span;
+  }
+  return font_span.first(font_span.size() - 1);
 }
 
 // static

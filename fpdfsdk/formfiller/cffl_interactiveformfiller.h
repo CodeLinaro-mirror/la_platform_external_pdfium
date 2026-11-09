@@ -11,6 +11,7 @@
 #include <memory>
 #include <utility>
 
+#include "core/fxcrt/cfx_bidi_resolver.h"
 #include "core/fxcrt/cfx_timer.h"
 #include "core/fxcrt/mask.h"
 #include "core/fxcrt/observed_ptr.h"
@@ -33,8 +34,12 @@ class CFFL_InteractiveFormFiller final : public IPWL_FillerNotify {
     virtual void OnCalculate(ObservedPtr<CPDFSDK_Annot>& pAnnot) = 0;
     virtual void OnFormat(ObservedPtr<CPDFSDK_Annot>& pAnnot) = 0;
     virtual void Invalidate(IPDF_Page* pPage, const FX_RECT& rect) = 0;
+
+    // Never returns nullptr.
     virtual CPDFSDK_PageView* GetOrCreatePageView(IPDF_Page* pPage) = 0;
+    // Returns nullptr if the page view does not exist.
     virtual CPDFSDK_PageView* GetPageView(IPDF_Page* pPage) = 0;
+
     virtual CFX_Timer::HandlerIface* GetTimerHandler() = 0;
     virtual CPDFSDK_Annot* GetFocusAnnot() const = 0;
     virtual bool SetFocusAnnot(ObservedPtr<CPDFSDK_Annot>& pAnnot) = 0;
@@ -157,6 +162,10 @@ class CFFL_InteractiveFormFiller final : public IPWL_FillerNotify {
                         bool selected);
   bool IsIndexSelected(ObservedPtr<CPDFSDK_Widget>& pWidget, int index);
 
+  void UpdateFormFieldTextDirection(
+      CPDFSDK_Widget* widget,
+      CFX_BidiResolver::ParagraphDirection direction);
+
  private:
   using WidgetToFormFillerMap =
       std::map<CPDFSDK_Widget*, std::unique_ptr<CFFL_FormField>>;
@@ -173,8 +182,7 @@ class CFFL_InteractiveFormFiller final : public IPWL_FillerNotify {
                        float fPopupMax,
                        bool* bBottom,
                        float* fPopupRet) override;
-  // Returns {bRC, bExit}.
-  std::pair<bool, bool> OnBeforeKeyStroke(const PerWindowData* pAttached,
+  BeforeKeystrokeResult OnBeforeKeyStroke(const PerWindowData* pAttached,
                                           WideString& strChange,
                                           const WideString& strChangeEx,
                                           int nSelStart,
@@ -205,11 +213,11 @@ class CFFL_InteractiveFormFiller final : public IPWL_FillerNotify {
   bool IsFillingAllowed(CPDFSDK_Widget* pWidget) const;
   CFFL_FormField* GetFormField(CPDFSDK_Widget* pWidget);
   CFFL_FormField* GetOrCreateFormField(CPDFSDK_Widget* pWidget);
-  void UnregisterFormField(CPDFSDK_Widget* pWidget);
+  void UnregisterFormField(CPDFSDK_Widget* widget);
 
-  UnownedPtr<CallbackIface> const m_pCallbackIface;
-  WidgetToFormFillerMap m_Map;
-  bool m_bNotifying = false;
+  UnownedPtr<CallbackIface> const callback_iface_;
+  WidgetToFormFillerMap map_;
+  bool notifying_ = false;
 };
 
 #endif  // FPDFSDK_FORMFILLER_CFFL_INTERACTIVEFORMFILLER_H_

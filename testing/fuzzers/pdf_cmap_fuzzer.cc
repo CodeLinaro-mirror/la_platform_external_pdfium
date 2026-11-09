@@ -5,13 +5,16 @@
 #include <stdint.h>
 
 #include "core/fpdfapi/font/cpdf_cmap.h"
+#include "core/fxcrt/compiler_specific.h"
 #include "core/fxcrt/retain_ptr.h"
-#include "third_party/base/containers/span.h"
+#include "core/fxcrt/span.h"
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
-  if (size > 256 * 1024)
+  if (size > 256 * 1024) {
     return 0;
+  }
 
-  pdfium::MakeRetain<CPDF_CMap>(pdfium::make_span(data, size));
+  // SAFETY: required from fuzzer API.
+  pdfium::MakeRetain<CPDF_CMap>(UNSAFE_BUFFERS(pdfium::span(data, size)));
   return 0;
 }

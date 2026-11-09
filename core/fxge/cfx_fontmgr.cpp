@@ -6,159 +6,110 @@
 
 #include "core/fxge/cfx_fontmgr.h"
 
-#include <iterator>
 #include <memory>
-#include <utility>
 
-#include "core/fxcrt/fixed_uninit_data_vector.h"
+#include "core/fxge/cfx_face.h"
+#include "core/fxge/cfx_font.h"
 #include "core/fxge/cfx_fontmapper.h"
-#include "core/fxge/cfx_substfont.h"
-#include "core/fxge/fontdata/chromefontdata/chromefontdata.h"
+#include "core/fxge/cfx_glyphcache.h"
 #include "core/fxge/fx_font.h"
 #include "core/fxge/systemfontinfo_iface.h"
-#include "third_party/base/check_op.h"
+
+#if defined(PDF_USE_SKIA)
+#include "third_party/skia/include/core/SkFontMgr.h"         // nogncheck
+#include "third_party/skia/include/core/SkStream.h"          // nogncheck
+#include "third_party/skia/include/core/SkTypeface.h"        // nogncheck
+#include "third_party/skia/include/ports/SkFontMgr_empty.h"  // nogncheck
+
+#if defined(PDF_ENABLE_FONTATIONS)
+#include "third_party/skia/include/ports/SkFontMgr_Fontations.h"  // nogncheck
+#endif  // defined(PDF_ENABLE_FONTATIONS)
+
+#if BUILDFLAG(IS_WIN)
+#include "third_party/skia/include/ports/SkTypeface_win.h"  // nogncheck
+#elif BUILDFLAG(IS_APPLE)
+#include "third_party/skia/include/ports/SkFontMgr_mac_ct.h"  // nogncheck
+#endif  // BUILDFLAG(IS_WIN)
+#endif  // PDF_USE_SKIA
 
 namespace {
 
-struct BuiltinFont {
-  const uint8_t* m_pFontData;  // Raw, POD struct.
-  uint32_t m_dwSize;
-};
-
-constexpr BuiltinFont kFoxitFonts[] = {
-    {kFoxitFixedFontData, 17597},
-    {kFoxitFixedBoldFontData, 18055},
-    {kFoxitFixedBoldItalicFontData, 19151},
-    {kFoxitFixedItalicFontData, 18746},
-    {kFoxitSansFontData, 15025},
-    {kFoxitSansBoldFontData, 16344},
-    {kFoxitSansBoldItalicFontData, 16418},
-    {kFoxitSansItalicFontData, 16339},
-    {kFoxitSerifFontData, 19469},
-    {kFoxitSerifBoldFontData, 19395},
-    {kFoxitSerifBoldItalicFontData, 20733},
-    {kFoxitSerifItalicFontData, 21227},
-    {kFoxitSymbolFontData, 16729},
-    {kFoxitDingbatsFontData, 29513},
-};
-static_assert(std::size(kFoxitFonts) == CFX_FontMapper::kNumStandardFonts,
-              "Wrong font count");
-
-constexpr BuiltinFont kGenericSansFont = {kFoxitSansMMFontData, 66919};
-constexpr BuiltinFont kGenericSerifFont = {kFoxitSerifMMFontData, 113417};
-
-FXFT_LibraryRec* FTLibraryInitHelper() {
-  FXFT_LibraryRec* pLibrary = nullptr;
-  FT_Init_FreeType(&pLibrary);
-  return pLibrary;
+#if defined(PDF_USE_SKIA)
+// A singleton SkFontMgr which can be used to decode raw font data or
+// otherwise get access to system fonts.
+sk_sp<SkFontMgr> CreateSkiaFontManagerFallback(
+    CFX_FontMgr::FontBackend backend) {
+#if defined(PDF_USE_SKIA_CUSTOM_FONT_MANAGER)
+  return pdfium_skia_custom_font_manager();
+#else  // defined(PDF_USE_SKIA_CUSTOM_FONT_MANAGER)
+#if defined(PDF_ENABLE_FONTATIONS)
+  if (backend == CFX_FontMgr::FontBackend::kFontations) {
+    // This is a SkFontMgr which will use Fontations to decode font data.
+    return SkFontMgr_New_Fontations_Empty();
+  }
+#endif  // defined(PDF_ENABLE_FONTATIONS)
+  // This is a SkFontMgr which will use FreeType to decode font data.
+  return SkFontMgr_New_Custom_Empty();
+#endif  // defined(PDF_USE_SKIA_CUSTOM_FONT_MANAGER)
 }
 
+// static
+sk_sp<SkFontMgr> CreateSkiaFontManager(CFX_FontMgr::FontBackend backend) {
+#if BUILDFLAG(IS_WIN)
+  return SkFontMgr_New_DirectWrite();
+#elif BUILDFLAG(IS_APPLE)
+  return SkFontMgr_New_CoreText(nullptr);
+#else
+  // This is a SkFontMgr which will use FreeType to decode font data.
+  return CreateSkiaFontManagerFallback(backend);
+#endif
+}
+#endif  // defined(PDF_USE_SKIA)
 }  // namespace
 
-CFX_FontMgr::FontDesc::FontDesc(FixedUninitDataVector<uint8_t> data)
-    : m_pFontData(std::move(data)) {}
-
-CFX_FontMgr::FontDesc::~FontDesc() = default;
-
-void CFX_FontMgr::FontDesc::SetFace(size_t index, CFX_Face* face) {
-  CHECK_LT(index, std::size(m_TTCFaces));
-  m_TTCFaces[index].Reset(face);
+CFX_FontMgr::CFX_FontMgr(FontBackend backend)
+    : ft_library_(InitializeFreeType()),
+#if defined(PDF_USE_SKIA)
+      font_backend_(backend),
+      skia_fontmgr_(CreateSkiaFontManager(font_backend_)),
+#endif
+      builtin_mapper_(std::make_unique<CFX_FontMapper>()),
+      ft_library_supports_hinting_(
+          FreeTypeSetLcdFilterMode(ft_library_.get()) ||
+          FreeTypeVersionSupportsHinting(ft_library_.get())) {
 }
-
-CFX_Face* CFX_FontMgr::FontDesc::GetFace(size_t index) const {
-  CHECK_LT(index, std::size(m_TTCFaces));
-  return m_TTCFaces[index].Get();
-}
-
-CFX_FontMgr::CFX_FontMgr()
-    : m_FTLibrary(FTLibraryInitHelper()),
-      m_pBuiltinMapper(std::make_unique<CFX_FontMapper>(this)),
-      m_FTLibrarySupportsHinting(SetLcdFilterMode() ||
-                                 FreeTypeVersionSupportsHinting()) {}
 
 CFX_FontMgr::~CFX_FontMgr() = default;
 
-RetainPtr<CFX_FontMgr::FontDesc> CFX_FontMgr::GetCachedFontDesc(
-    const ByteString& face_name,
-    int weight,
-    bool bItalic) {
-  auto it = m_FaceMap.find({face_name, weight, bItalic});
-  return it != m_FaceMap.end() ? pdfium::WrapRetain(it->second.Get()) : nullptr;
+RetainPtr<CFX_GlyphCache> CFX_FontMgr::GetGlyphCache(const CFX_Font* font) {
+  RetainPtr<CFX_Face> face = font->GetFace();
+  auto it = glyph_cache_map_.find(face.Get());
+  if (it != glyph_cache_map_.end() && it->second) {
+    return pdfium::WrapRetain(it->second.Get());
+  }
+  auto new_cache = pdfium::MakeRetain<CFX_GlyphCache>(face);
+  glyph_cache_map_[face.Get()].Reset(new_cache.Get());
+  return new_cache;
 }
 
-RetainPtr<CFX_FontMgr::FontDesc> CFX_FontMgr::AddCachedFontDesc(
-    const ByteString& face_name,
-    int weight,
-    bool bItalic,
-    FixedUninitDataVector<uint8_t> data) {
-  auto pFontDesc = pdfium::MakeRetain<FontDesc>(std::move(data));
-  m_FaceMap[{face_name, weight, bItalic}].Reset(pFontDesc.Get());
-  return pFontDesc;
+#if defined(PDF_USE_SKIA)
+sk_sp<SkTypeface> CFX_FontMgr::MakeSkTypeface(
+    pdfium::span<const uint8_t> font_span) {
+  sk_sp<SkTypeface> result;
+  if (skia_fontmgr_) {
+    result = skia_fontmgr_->makeFromStream(
+        std::make_unique<SkMemoryStream>(font_span.data(), font_span.size()));
+  }
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_APPLE)
+  // If DirectWrite or CoreText didn't work, try a fallback font manager.
+  if (!result) {
+    if (!skia_fontmgr_fallback_) {
+      skia_fontmgr_fallback_ = CreateSkiaFontManagerFallback(font_backend_);
+    }
+    result = skia_fontmgr_fallback_->makeFromStream(
+        std::make_unique<SkMemoryStream>(font_span.data(), font_span.size()));
+  }
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_APPLE)
+  return result;
 }
-
-RetainPtr<CFX_FontMgr::FontDesc> CFX_FontMgr::GetCachedTTCFontDesc(
-    size_t ttc_size,
-    uint32_t checksum) {
-  auto it = m_TTCFaceMap.find({ttc_size, checksum});
-  return it != m_TTCFaceMap.end() ? pdfium::WrapRetain(it->second.Get())
-                                  : nullptr;
-}
-
-RetainPtr<CFX_FontMgr::FontDesc> CFX_FontMgr::AddCachedTTCFontDesc(
-    size_t ttc_size,
-    uint32_t checksum,
-    FixedUninitDataVector<uint8_t> data) {
-  auto pNewDesc = pdfium::MakeRetain<FontDesc>(std::move(data));
-  m_TTCFaceMap[{ttc_size, checksum}].Reset(pNewDesc.Get());
-  return pNewDesc;
-}
-
-RetainPtr<CFX_Face> CFX_FontMgr::NewFixedFace(RetainPtr<FontDesc> pDesc,
-                                              pdfium::span<const uint8_t> span,
-                                              size_t face_index) {
-  RetainPtr<CFX_Face> face =
-      CFX_Face::New(m_FTLibrary.get(), std::move(pDesc), span,
-                    static_cast<FT_Long>(face_index));
-  if (!face)
-    return nullptr;
-
-  if (FT_Set_Pixel_Sizes(face->GetRec(), 64, 64) != 0)
-    return nullptr;
-
-  return face;
-}
-
-// static
-pdfium::span<const uint8_t> CFX_FontMgr::GetStandardFont(size_t index) {
-  CHECK_LT(index, std::size(kFoxitFonts));
-  return pdfium::make_span(kFoxitFonts[index].m_pFontData,
-                           kFoxitFonts[index].m_dwSize);
-}
-
-// static
-pdfium::span<const uint8_t> CFX_FontMgr::GetGenericSansFont() {
-  return pdfium::make_span(kGenericSansFont.m_pFontData,
-                           kGenericSansFont.m_dwSize);
-}
-
-// static
-pdfium::span<const uint8_t> CFX_FontMgr::GetGenericSerifFont() {
-  return pdfium::make_span(kGenericSerifFont.m_pFontData,
-                           kGenericSerifFont.m_dwSize);
-}
-
-bool CFX_FontMgr::FreeTypeVersionSupportsHinting() const {
-  FT_Int major;
-  FT_Int minor;
-  FT_Int patch;
-  FT_Library_Version(m_FTLibrary.get(), &major, &minor, &patch);
-  // Freetype versions >= 2.8.1 support hinting even if subpixel rendering is
-  // disabled. https://sourceforge.net/projects/freetype/files/freetype2/2.8.1/
-  return major > 2 || (major == 2 && minor > 8) ||
-         (major == 2 && minor == 8 && patch >= 1);
-}
-
-bool CFX_FontMgr::SetLcdFilterMode() const {
-  return FT_Library_SetLcdFilter(m_FTLibrary.get(), FT_LCD_FILTER_DEFAULT) !=
-         FT_Err_Unimplemented_Feature;
-}
+#endif  // defined(PDF_USE_SKIA)

@@ -10,16 +10,30 @@
 
 #include "core/fpdfapi/font/cpdf_cidfont.h"
 #include "core/fpdfapi/font/cpdf_font.h"
+#include "core/fxcrt/check.h"
+#include "core/fxcrt/check_op.h"
 #include "core/fxcrt/fx_coordinates.h"
-#include "third_party/base/check.h"
-#include "third_party/base/containers/span.h"
-
-#define ISLATINWORD(u) (u != 0x20 && u <= 0x28FF)
+#include "core/fxcrt/span.h"
+#include "core/fxcrt/span_util.h"
+#include "core/fxcrt/zip.h"
 
 namespace {
 
+constexpr bool IsLatinWord(uint32_t unicode) {
+  return unicode != 0x20 && unicode <= 0x28FF;
+}
+
 bool IsVertWritingCIDFont(const CPDF_CIDFont* font) {
   return font && font->IsVertWriting();
+}
+
+float GetWordSpaceIfNeeded(const CPDF_CIDFont* cid_font,
+                           uint32_t char_code,
+                           float word_space) {
+  if (char_code == ' ' && (!cid_font || cid_font->GetCharSize(' ') == 1)) {
+    return word_space;
+  }
+  return 0;
 }
 
 }  // namespace
@@ -38,121 +52,91 @@ CPDF_TextObject::CPDF_TextObject() : CPDF_TextObject(kNoContentStream) {}
 CPDF_TextObject::~CPDF_TextObject() = default;
 
 size_t CPDF_TextObject::CountItems() const {
-  return m_CharCodes.size();
+  return char_codes_.size();
 }
 
 CPDF_TextObject::Item CPDF_TextObject::GetItemInfo(size_t index) const {
-  DCHECK(index < m_CharCodes.size());
+  DCHECK_LT(index, char_codes_.size());
 
   Item info;
-  info.m_CharCode = m_CharCodes[index];
-  info.m_Origin = CFX_PointF(index > 0 ? m_CharPos[index - 1] : 0, 0);
-  if (info.m_CharCode == CPDF_Font::kInvalidCharCode)
+  info.char_code_ = char_codes_[index];
+  info.origin_ = CFX_PointF(char_positions_[index], 0);
+
+  RetainPtr<CPDF_Font> font = GetFont();
+  const CPDF_CIDFont* cid_font = font->AsCIDFont();
+  if (!IsVertWritingCIDFont(cid_font)) {
     return info;
+  }
 
-  RetainPtr<CPDF_Font> pFont = GetFont();
-  const CPDF_CIDFont* pCIDFont = pFont->AsCIDFont();
-  if (!IsVertWritingCIDFont(pCIDFont))
-    return info;
+  uint16_t cid = cid_font->CIDFromCharCode(info.char_code_);
+  info.origin_ = CFX_PointF(0, info.origin_.x);
 
-  uint16_t cid = pCIDFont->CIDFromCharCode(info.m_CharCode);
-  info.m_Origin = CFX_PointF(0, info.m_Origin.x);
-
-  CFX_Point16 vertical_origin = pCIDFont->GetVertOrigin(cid);
-  float fontsize = GetFontSize();
-  info.m_Origin.x -= fontsize * vertical_origin.x / 1000;
-  info.m_Origin.y -= fontsize * vertical_origin.y / 1000;
+  CFX_Point16 vertical_origin = cid_font->GetVertOrigin(cid);
+  float font_size = GetFontSize();
+  info.origin_.x -= font_size * vertical_origin.x / 1000;
+  info.origin_.y -= font_size * vertical_origin.y / 1000;
   return info;
 }
 
-size_t CPDF_TextObject::CountChars() const {
-  size_t count = 0;
-  for (uint32_t charcode : m_CharCodes) {
-    if (charcode != CPDF_Font::kInvalidCharCode)
-      ++count;
-  }
-  return count;
-}
-
 uint32_t CPDF_TextObject::GetCharCode(size_t index) const {
-  size_t count = 0;
-  for (uint32_t code : m_CharCodes) {
-    if (code == CPDF_Font::kInvalidCharCode)
-      continue;
-    if (count++ != index)
-      continue;
-    return code;
-  }
-  return CPDF_Font::kInvalidCharCode;
+  return index < char_codes_.size() ? char_codes_[index]
+                                    : CPDF_Font::kInvalidCharCode;
 }
 
 CPDF_TextObject::Item CPDF_TextObject::GetCharInfo(size_t index) const {
-  size_t count = 0;
-  for (size_t i = 0; i < m_CharCodes.size(); ++i) {
-    uint32_t charcode = m_CharCodes[i];
-    if (charcode == CPDF_Font::kInvalidCharCode)
-      continue;
-    if (count++ == index)
-      return GetItemInfo(i);
-  }
-  return Item();
+  return index < char_codes_.size() ? GetItemInfo(index) : Item();
 }
 
 int CPDF_TextObject::CountWords() const {
-  RetainPtr<CPDF_Font> pFont = GetFont();
-  bool bInLatinWord = false;
-  int nWords = 0;
-  for (size_t i = 0, sz = CountChars(); i < sz; ++i) {
-    uint32_t charcode = GetCharCode(i);
-
-    WideString swUnicode = pFont->UnicodeFromCharCode(charcode);
-    uint16_t unicode = 0;
-    if (swUnicode.GetLength() > 0)
-      unicode = swUnicode[0];
-
-    bool bIsLatin = ISLATINWORD(unicode);
-    if (bIsLatin && bInLatinWord)
+  RetainPtr<CPDF_Font> font = GetFont();
+  bool is_in_latin_word = false;
+  int word_count = 0;
+  for (uint32_t char_code : char_codes_) {
+    WideString unicode_str = font->UnicodeFromCharCode(char_code);
+    uint16_t unicode = unicode_str.Front();  // Front() safe when empty.
+    const bool is_latin = IsLatinWord(unicode);
+    if (is_latin && is_in_latin_word) {
       continue;
+    }
 
-    bInLatinWord = bIsLatin;
-    if (unicode != 0x20)
-      nWords++;
+    is_in_latin_word = is_latin;
+    if (unicode != 0x20) {
+      word_count++;
+    }
   }
 
-  return nWords;
+  return word_count;
 }
 
-WideString CPDF_TextObject::GetWordString(int nWordIndex) const {
-  RetainPtr<CPDF_Font> pFont = GetFont();
-  WideString swRet;
-  int nWords = 0;
-  bool bInLatinWord = false;
-  for (size_t i = 0, sz = CountChars(); i < sz; ++i) {
-    uint32_t charcode = GetCharCode(i);
-
-    WideString swUnicode = pFont->UnicodeFromCharCode(charcode);
-    uint16_t unicode = 0;
-    if (swUnicode.GetLength() > 0)
-      unicode = swUnicode[0];
-
-    bool bIsLatin = ISLATINWORD(unicode);
-    if (!bIsLatin || !bInLatinWord) {
-      bInLatinWord = bIsLatin;
-      if (unicode != 0x20)
-        nWords++;
+WideString CPDF_TextObject::GetWordString(int word_index) const {
+  RetainPtr<CPDF_Font> font = GetFont();
+  WideString result_str;
+  int word_count = 0;
+  bool is_in_latin_word = false;
+  for (uint32_t char_code : char_codes_) {
+    WideString unicode_str = font->UnicodeFromCharCode(char_code);
+    uint16_t unicode = unicode_str.Front();  // Front() safe when empty.
+    const bool is_latin = IsLatinWord(unicode);
+    if (!is_latin || !is_in_latin_word) {
+      is_in_latin_word = is_latin;
+      if (unicode != 0x20) {
+        word_count++;
+      }
     }
-    if (nWords - 1 == nWordIndex)
-      swRet += unicode;
+    if (word_count - 1 == word_index) {
+      result_str += unicode;
+    }
   }
-  return swRet;
+  return result_str;
 }
 
 std::unique_ptr<CPDF_TextObject> CPDF_TextObject::Clone() const {
   auto obj = std::make_unique<CPDF_TextObject>();
   obj->CopyData(this);
-  obj->m_CharCodes = m_CharCodes;
-  obj->m_CharPos = m_CharPos;
-  obj->m_Pos = m_Pos;
+  obj->char_codes_ = char_codes_;
+  obj->char_kernings_ = char_kernings_;
+  obj->char_positions_ = char_positions_;
+  obj->pos_ = pos_;
   return obj;
 }
 
@@ -165,176 +149,212 @@ void CPDF_TextObject::Transform(const CFX_Matrix& matrix) {
   SetDirty(true);
 }
 
-bool CPDF_TextObject::IsText() const {
-  return true;
-}
-
 CPDF_TextObject* CPDF_TextObject::AsText() {
   return this;
 }
 
-const CPDF_TextObject* CPDF_TextObject::AsText() const {
-  return this;
+bool CPDF_TextObject::SetAbsolutePositions(
+    pdfium::span<const float> absolute_positions) {
+  if (char_codes_.size() <= 1) {
+    return false;
+  }
+
+  if (absolute_positions.size() != char_codes_.size() - 1) {
+    return false;
+  }
+
+  float font_size = GetFontSize();
+  if (font_size == 0.0f) {
+    return false;
+  }
+  font_size /= 1000;
+
+  RetainPtr<CPDF_Font> font = GetFont();
+  const CPDF_CIDFont* cid_font = font->AsCIDFont();
+  const float char_space = text_state().GetCharSpace();
+  const float word_space = text_state().GetWordSpace();
+
+  // Re-calculate `char_kernings_` based on `absolute_positions`. Then let
+  // CalcPositionDataInternal() re-calculate `char_positions_`.
+  auto char_codes = pdfium::span(char_codes_).first(absolute_positions.size());
+  auto char_kernings =
+      pdfium::span(char_kernings_).first(absolute_positions.size());
+  float current_position = 0;
+  for (auto [char_code, next_position, kerning] :
+       fxcrt::Zip(char_codes, absolute_positions, char_kernings)) {
+    current_position += GetCharWidth(char_code);
+    current_position += GetWordSpaceIfNeeded(cid_font, char_code, word_space);
+    current_position += char_space;
+
+    kerning = (current_position - next_position) / font_size;
+    current_position = next_position;
+  }
+  char_kernings_.back() = 0;
+
+  CalcPositionDataInternal(font);
+  return true;
 }
 
 CFX_Matrix CPDF_TextObject::GetTextMatrix() const {
-  pdfium::span<const float> pTextMatrix = m_TextState.GetMatrix();
-  return CFX_Matrix(pTextMatrix[0], pTextMatrix[2], pTextMatrix[1],
-                    pTextMatrix[3], m_Pos.x, m_Pos.y);
+  pdfium::span<const float, 4> text_matrix = text_state().GetMatrix();
+  return CFX_Matrix(text_matrix[0], text_matrix[2], text_matrix[1],
+                    text_matrix[3], pos_.x, pos_.y);
 }
 
 void CPDF_TextObject::SetTextMatrix(const CFX_Matrix& matrix) {
-  pdfium::span<float> pTextMatrix = m_TextState.GetMutableMatrix();
-  pTextMatrix[0] = matrix.a;
-  pTextMatrix[1] = matrix.c;
-  pTextMatrix[2] = matrix.b;
-  pTextMatrix[3] = matrix.d;
-  m_Pos = CFX_PointF(matrix.e, matrix.f);
+  pdfium::span<float, 4> text_matrix = mutable_text_state().GetMutableMatrix();
+  text_matrix[0] = matrix.a;
+  text_matrix[1] = matrix.c;
+  text_matrix[2] = matrix.b;
+  text_matrix[3] = matrix.d;
+  pos_ = CFX_PointF(matrix.e, matrix.f);
   CalcPositionDataInternal(GetFont());
 }
 
-void CPDF_TextObject::SetSegments(const ByteString* pStrs,
-                                  const std::vector<float>& kernings,
-                                  size_t nSegs) {
-  CHECK(nSegs);
-  m_CharCodes.clear();
-  m_CharPos.clear();
-  RetainPtr<CPDF_Font> pFont = GetFont();
-  size_t nChars = nSegs - 1;
-  for (size_t i = 0; i < nSegs; ++i)
-    nChars += pFont->CountChar(pStrs[i].AsStringView());
-
-  CHECK(nChars);
-  m_CharCodes.resize(nChars);
-  m_CharPos.resize(nChars - 1);
+void CPDF_TextObject::SetSegments(pdfium::span<const ByteString> strings,
+                                  pdfium::span<const float> kernings) {
+  size_t segments_count = strings.size();
+  CHECK(segments_count);
+  char_codes_.clear();
+  char_kernings_.clear();
+  char_positions_.clear();
+  RetainPtr<CPDF_Font> font = GetFont();
+  size_t char_count = 0;
+  for (const auto& str : strings) {
+    char_count += font->CountChar(str.AsStringView());
+  }
+  CHECK(char_count);
+  char_codes_.resize(char_count);
+  char_kernings_.resize(char_count);
+  char_positions_.resize(char_count);
   size_t index = 0;
-  for (size_t i = 0; i < nSegs; ++i) {
-    ByteStringView segment = pStrs[i].AsStringView();
+  for (size_t i = 0; i < segments_count; ++i) {
+    ByteStringView segment = strings[i].AsStringView();
     size_t offset = 0;
     while (offset < segment.GetLength()) {
-      DCHECK(index < m_CharCodes.size());
-      m_CharCodes[index++] = pFont->GetNextChar(segment, &offset);
+      DCHECK_LT(index, char_codes_.size());
+      char_codes_[index++] = font->GetNextChar(segment, &offset);
     }
-    if (i != nSegs - 1) {
-      m_CharPos[index - 1] = kernings[i];
-      m_CharCodes[index++] = CPDF_Font::kInvalidCharCode;
+    if (i != segments_count - 1) {
+      char_kernings_[index - 1] = kernings[i];
     }
   }
 }
 
 void CPDF_TextObject::SetText(const ByteString& str) {
-  SetSegments(&str, std::vector<float>(), 1);
+  SetSegments(pdfium::span_from_ref(str), pdfium::span<float>());
   CalcPositionDataInternal(GetFont());
   SetDirty(true);
 }
 
-float CPDF_TextObject::GetCharWidth(uint32_t charcode) const {
-  const float fontsize = GetFontSize() / 1000;
-  RetainPtr<CPDF_Font> pFont = GetFont();
-  const CPDF_CIDFont* pCIDFont = pFont->AsCIDFont();
-  if (!IsVertWritingCIDFont(pCIDFont))
-    return pFont->GetCharWidthF(charcode) * fontsize;
+float CPDF_TextObject::GetCharWidth(uint32_t char_code) const {
+  const float font_size = GetFontSize() / 1000;
+  RetainPtr<CPDF_Font> font = GetFont();
+  const CPDF_CIDFont* cid_font = font->AsCIDFont();
+  if (!IsVertWritingCIDFont(cid_font)) {
+    return font->GetCharWidth(char_code) * font_size;
+  }
 
-  uint16_t cid = pCIDFont->CIDFromCharCode(charcode);
-  return pCIDFont->GetVertWidth(cid) * fontsize;
+  uint16_t cid = cid_font->CIDFromCharCode(char_code);
+  return cid_font->GetVertWidth(cid) * font_size;
 }
 
 RetainPtr<CPDF_Font> CPDF_TextObject::GetFont() const {
-  return m_TextState.GetFont();
+  return text_state().GetFont();
 }
 
 float CPDF_TextObject::GetFontSize() const {
-  return m_TextState.GetFontSize();
+  return text_state().GetFontSize();
 }
 
 TextRenderingMode CPDF_TextObject::GetTextRenderMode() const {
-  return m_TextState.GetTextMode();
+  return text_state().GetTextMode();
 }
 
 void CPDF_TextObject::SetTextRenderMode(TextRenderingMode mode) {
-  m_TextState.SetTextMode(mode);
+  mutable_text_state().SetTextMode(mode);
   SetDirty(true);
 }
 
 CFX_PointF CPDF_TextObject::CalcPositionData(float horz_scale) {
-  RetainPtr<CPDF_Font> pFont = GetFont();
-  const float curpos = CalcPositionDataInternal(pFont);
-  if (IsVertWritingCIDFont(pFont->AsCIDFont()))
-    return {0, curpos};
-  return {curpos * horz_scale, 0};
+  RetainPtr<CPDF_Font> font = GetFont();
+  const float current_position = CalcPositionDataInternal(font);
+  if (IsVertWritingCIDFont(font->AsCIDFont())) {
+    return {0, current_position};
+  }
+  return {current_position * horz_scale, 0};
 }
 
 float CPDF_TextObject::CalcPositionDataInternal(
-    const RetainPtr<CPDF_Font>& pFont) {
-  float curpos = 0;
+    const RetainPtr<CPDF_Font>& font) {
+  float current_position = 0;
   float min_x = 10000.0f;
   float max_x = -10000.0f;
   float min_y = 10000.0f;
   float max_y = -10000.0f;
-  const CPDF_CIDFont* pCIDFont = pFont->AsCIDFont();
-  const bool bVertWriting = IsVertWritingCIDFont(pCIDFont);
-  const float fontsize = GetFontSize();
+  const CPDF_CIDFont* cid_font = font->AsCIDFont();
+  const bool is_vertical_writing = IsVertWritingCIDFont(cid_font);
+  const float font_size = GetFontSize();
+  const float char_space = text_state().GetCharSpace();
+  const float word_space = text_state().GetWordSpace();
 
-  for (size_t i = 0; i < m_CharCodes.size(); ++i) {
-    const uint32_t charcode = m_CharCodes[i];
-    if (i > 0) {
-      if (charcode == CPDF_Font::kInvalidCharCode) {
-        curpos -= (m_CharPos[i - 1] * fontsize) / 1000;
-        continue;
-      }
-      m_CharPos[i - 1] = curpos;
-    }
+  for (size_t i = 0; i < char_codes_.size(); ++i) {
+    const uint32_t char_code = char_codes_[i];
+    char_positions_[i] = current_position;
 
-    FX_RECT char_rect = pFont->GetCharBBox(charcode);
-    float charwidth;
-    if (bVertWriting) {
-      uint16_t cid = pCIDFont->CIDFromCharCode(charcode);
-      CFX_Point16 vertical_origin = pCIDFont->GetVertOrigin(cid);
+    FX_RECT char_rect = font->GetCharBBox(char_code);
+    float char_width;
+    if (is_vertical_writing) {
+      uint16_t cid = cid_font->CIDFromCharCode(char_code);
+      CFX_Point16 vertical_origin = cid_font->GetVertOrigin(cid);
       char_rect.Offset(-vertical_origin.x, -vertical_origin.y);
-      min_x = std::min(
-          min_x, static_cast<float>(std::min(char_rect.left, char_rect.right)));
-      max_x = std::max(
-          max_x, static_cast<float>(std::max(char_rect.left, char_rect.right)));
-      const float char_top = curpos + char_rect.top * fontsize / 1000;
-      const float char_bottom = curpos + char_rect.bottom * fontsize / 1000;
-      min_y = std::min(min_y, std::min(char_top, char_bottom));
-      max_y = std::max(max_y, std::max(char_top, char_bottom));
-      charwidth = pCIDFont->GetVertWidth(cid) * fontsize / 1000;
+      min_x = std::min({min_x, static_cast<float>(char_rect.left),
+                        static_cast<float>(char_rect.right)});
+      max_x = std::max({max_x, static_cast<float>(char_rect.left),
+                        static_cast<float>(char_rect.right)});
+      const float char_top =
+          current_position + char_rect.top * font_size / 1000;
+      const float char_bottom =
+          current_position + char_rect.bottom * font_size / 1000;
+      min_y = std::min({min_y, char_top, char_bottom});
+      max_y = std::max({max_y, char_top, char_bottom});
+      char_width = cid_font->GetVertWidth(cid) * font_size / 1000;
     } else {
-      min_y = std::min(
-          min_y, static_cast<float>(std::min(char_rect.top, char_rect.bottom)));
-      max_y = std::max(
-          max_y, static_cast<float>(std::max(char_rect.top, char_rect.bottom)));
-      const float char_left = curpos + char_rect.left * fontsize / 1000;
-      const float char_right = curpos + char_rect.right * fontsize / 1000;
-      min_x = std::min(min_x, std::min(char_left, char_right));
-      max_x = std::max(max_x, std::max(char_left, char_right));
-      charwidth = pFont->GetCharWidthF(charcode) * fontsize / 1000;
+      min_y = std::min({min_y, static_cast<float>(char_rect.top),
+                        static_cast<float>(char_rect.bottom)});
+      max_y = std::max({max_y, static_cast<float>(char_rect.top),
+                        static_cast<float>(char_rect.bottom)});
+      const float char_left =
+          current_position + char_rect.left * font_size / 1000;
+      const float char_right =
+          current_position + char_rect.right * font_size / 1000;
+      min_x = std::min({min_x, char_left, char_right});
+      max_x = std::max({max_x, char_left, char_right});
+      char_width = font->GetCharWidth(char_code) * font_size / 1000;
     }
-    curpos += charwidth;
-    if (charcode == ' ' && (!pCIDFont || pCIDFont->GetCharSize(' ') == 1))
-      curpos += m_TextState.GetWordSpace();
-
-    curpos += m_TextState.GetCharSpace();
+    current_position += char_width;
+    current_position += GetWordSpaceIfNeeded(cid_font, char_code, word_space);
+    current_position += char_space;
+    current_position -= (char_kernings_[i] * font_size) / 1000;
   }
 
-  if (bVertWriting) {
-    min_x = min_x * fontsize / 1000;
-    max_x = max_x * fontsize / 1000;
+  if (is_vertical_writing) {
+    min_x = min_x * font_size / 1000;
+    max_x = max_x * font_size / 1000;
   } else {
-    min_y = min_y * fontsize / 1000;
-    max_y = max_y * fontsize / 1000;
+    min_y = min_y * font_size / 1000;
+    max_y = max_y * font_size / 1000;
   }
 
   SetOriginalRect(CFX_FloatRect(min_x, min_y, max_x, max_y));
   CFX_FloatRect rect = GetTextMatrix().TransformRect(GetOriginalRect());
-  if (TextRenderingModeIsStrokeMode(m_TextState.GetTextMode())) {
-    // TODO(crbug.com/pdfium/1840): Does the original rect need a similar
+  if (TextRenderingModeIsStrokeMode(text_state().GetTextMode())) {
+    // TODO(crbug.com/42270854): Does the original rect need a similar
     // adjustment?
-    const float half_width = m_GraphState.GetLineWidth() / 2;
+    const float half_width = graph_state().GetLineWidth() / 2;
     rect.Inflate(half_width, half_width);
   }
   SetRect(rect);
 
-  return curpos;
+  return current_position;
 }

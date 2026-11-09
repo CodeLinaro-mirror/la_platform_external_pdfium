@@ -9,9 +9,11 @@
 #include <ostream>
 
 #include "core/fxcrt/cfx_datetime.h"
+#include "core/fxcrt/check_op.h"
+#include "core/fxcrt/compiler_specific.h"
 #include "core/fxcrt/fx_string.h"
-#include "third_party/base/check_op.h"
-#include "third_party/base/containers/span.h"
+#include "core/fxcrt/span.h"
+#include "fpdfsdk/cpdfsdk_helpers.h"
 
 std::ostream& operator<<(std::ostream& os, const CFX_DateTime& dt) {
   os << dt.GetYear() << "-" << std::to_string(dt.GetMonth()) << "-"
@@ -27,8 +29,9 @@ std::vector<std::string> StringSplit(const std::string& str, char delimiter) {
   size_t pos = 0;
   while (true) {
     size_t found = str.find(delimiter, pos);
-    if (found == std::string::npos)
+    if (found == std::string::npos) {
       break;
+    }
 
     result.push_back(str.substr(pos, found - pos));
     pos = found + 1;
@@ -38,24 +41,26 @@ std::vector<std::string> StringSplit(const std::string& str, char delimiter) {
 }
 
 std::string GetPlatformString(FPDF_WIDESTRING wstr) {
-  WideString wide_string =
-      WideString::FromUTF16LE(wstr, WideString::WStringLength(wstr));
+  WideString wide_string = UNSAFE_TODO(WideStringFromFPDFWideString(wstr));
   return std::string(wide_string.ToUTF8().c_str());
 }
 
 std::wstring GetPlatformWString(FPDF_WIDESTRING wstr) {
-  if (!wstr)
+  if (!wstr) {
     return std::wstring();
+  }
 
   size_t characters = 0;
-  while (wstr[characters])
+  while (UNSAFE_TODO(wstr[characters])) {
     ++characters;
+  }
 
   std::wstring platform_string;
   platform_string.reserve(characters);
   for (size_t i = 0; i < characters; ++i) {
-    const unsigned char* ptr = reinterpret_cast<const unsigned char*>(&wstr[i]);
-    platform_string.push_back(ptr[0] + 256 * ptr[1]);
+    const unsigned char* ptr =
+        reinterpret_cast<const unsigned char*>(&UNSAFE_TODO(wstr[i]));
+    platform_string.push_back(ptr[0] + 256 * UNSAFE_TODO(ptr[1]));
   }
   return platform_string;
 }
@@ -63,8 +68,11 @@ std::wstring GetPlatformWString(FPDF_WIDESTRING wstr) {
 ScopedFPDFWideString GetFPDFWideString(const std::wstring& wstr) {
   size_t length = sizeof(uint16_t) * (wstr.size() + 1);
   ScopedFPDFWideString result(static_cast<FPDF_WCHAR*>(malloc(length)));
-  pdfium::span<uint8_t> result_span(reinterpret_cast<uint8_t*>(result.get()),
-                                    length);
+
+  // SAFETY: length was argument to malloc above.
+  pdfium::span<uint8_t> result_span = UNSAFE_BUFFERS(
+      pdfium::span(reinterpret_cast<uint8_t*>(result.get()), length));
+
   size_t i = 0;
   for (wchar_t w : wstr) {
     result_span[i++] = w & 0xff;

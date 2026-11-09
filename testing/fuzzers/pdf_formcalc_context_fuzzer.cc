@@ -6,11 +6,11 @@
 
 #include <memory>
 
+#include "core/fxcrt/compiler_specific.h"
 #include "core/fxcrt/fx_string.h"
 #include "fpdfsdk/cpdfsdk_helpers.h"
 #include "fpdfsdk/fpdfxfa/cpdfxfa_context.h"
 #include "fxjs/xfa/cfxjse_engine.h"
-#include "fxjs/xfa/cfxjse_value.h"
 #include "public/fpdf_formfill.h"
 #include "testing/fuzzers/pdfium_fuzzer_helper.h"
 #include "xfa/fxfa/cxfa_eventparam.h"
@@ -521,16 +521,14 @@ class PDFiumFormCalcContextFuzzer : public PDFiumFuzzerHelper {
     CXFA_Document* xfa_document = context->GetXFADoc()->GetXFADoc();
     CFXJSE_Engine* script_context = xfa_document->GetScriptContext();
 
-    CXFA_EventParam params;
-    params.m_bCancelAction = false;
+    CXFA_EventParam params(XFA_EVENT_Unknown);
+    params.cancel_action_ = false;
     CFXJSE_Engine::EventParamScope param_scope(script_context, nullptr,
                                                &params);
-    ByteStringView data_view(data_, size_);
-
-    auto value = std::make_unique<CFXJSE_Value>();
+    auto data_view = UNSAFE_TODO(ByteStringView(data_, size_));
     script_context->RunScript(CXFA_Script::Type::Formcalc,
                               WideString::FromUTF8(data_view).AsStringView(),
-                              value.get(), xfa_document->GetRoot());
+                              xfa_document->GetRoot());
   }
 
  private:

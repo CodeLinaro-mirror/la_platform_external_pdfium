@@ -7,10 +7,11 @@
 #include <string>
 #include <vector>
 
+#include "core/fxcrt/compiler_specific.h"
+#include "core/fxcrt/containers/adapters.h"
 #include "public/fpdf_formfill.h"
 #include "testing/fuzzers/pdf_fuzzer_templates.h"
 #include "testing/fuzzers/pdfium_fuzzer_helper.h"
-#include "third_party/base/containers/adapters.h"
 
 class PDFiumXFAFuzzer : public PDFiumFuzzerHelper {
  public:
@@ -25,8 +26,10 @@ class PDFiumXFAFuzzer : public PDFiumFuzzerHelper {
   // done by the non-xfa fuzzer.
   bool OnFormFillEnvLoaded(FPDF_DOCUMENT doc) override {
     int form_type = FPDF_GetFormType(doc);
-    if (form_type != FORMTYPE_XFA_FULL && form_type != FORMTYPE_XFA_FOREGROUND)
+    if (form_type != FORMTYPE_XFA_FULL &&
+        form_type != FORMTYPE_XFA_FOREGROUND) {
       return false;
+    }
     return FPDF_LoadXFA(doc);
   }
 
@@ -212,7 +215,7 @@ std::string GenXfaFormCalcScriptFuncName(FuzzedDataProvider* data_provider) {
 
   size_t elem_selector = data_provider->ConsumeIntegralInRange<size_t>(
       0, std::size(kXfaScriptFuncs) - 1);
-  return kXfaScriptFuncs[elem_selector];
+  return UNSAFE_TODO(kXfaScriptFuncs[elem_selector]);
 }
 
 std::string MaybeQuote(FuzzedDataProvider* data_provider, std::string body) {
@@ -308,7 +311,7 @@ std::string GenXfaScriptParam(FuzzedDataProvider* data_provider) {
 
   size_t elem_selector = data_provider->ConsumeIntegralInRange<size_t>(
       0, std::size(kXfaFuncParams) - 1);
-  return MaybeQuote(data_provider, kXfaFuncParams[elem_selector]);
+  return MaybeQuote(data_provider, UNSAFE_TODO(kXfaFuncParams[elem_selector]));
 }
 
 // Possible XFA tags
@@ -638,7 +641,7 @@ std::string GenXfaTag(FuzzedDataProvider* data_provider) {
 
   size_t elem_selector = data_provider->ConsumeIntegralInRange<size_t>(
       0, std::size(kXfaElemTags) - 1);
-  return kXfaElemTags[elem_selector];
+  return UNSAFE_TODO(kXfaElemTags[elem_selector]);
 }
 
 // Possible XFA attributes values
@@ -660,7 +663,7 @@ std::string GenXfaTagValue(FuzzedDataProvider* data_provider) {
 
   size_t elem_selector = data_provider->ConsumeIntegralInRange<size_t>(
       0, std::size(kXfaTagVals) - 1);
-  return MaybeQuote(data_provider, kXfaTagVals[elem_selector]);
+  return MaybeQuote(data_provider, UNSAFE_TODO(kXfaTagVals[elem_selector]));
 }
 
 // possible XFA attributes
@@ -686,7 +689,7 @@ std::string GenXfaTagName(FuzzedDataProvider* data_provider) {
   };
   size_t elem_selector = data_provider->ConsumeIntegralInRange<size_t>(
       0, std::size(kXfaTagNames) - 1);
-  return kXfaTagNames[elem_selector];
+  return UNSAFE_TODO(kXfaTagNames[elem_selector]);
 }
 
 // Will create a simple XFA FormCalc script that calls a single function.
@@ -878,7 +881,7 @@ std::string GenXfaTree(FuzzedDataProvider* data_provider) {
       // Push the tag to the stack so we can close it when done
       xml_stack.push_back(tag);
     }
-    for (const std::string& tag : pdfium::base::Reversed(xml_stack)) {
+    for (const std::string& tag : pdfium::Reversed(xml_stack)) {
       xfa_string += "</" + tag + ">";
     }
   }

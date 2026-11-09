@@ -18,12 +18,22 @@
 
 class CFXJSE_Class;
 class CFXJSE_HostObject;
-class CFXJSE_Value;
 class CXFA_ThisProxy;
 struct FXJSE_CLASS_DESCRIPTOR;
 
 class CFXJSE_Context {
  public:
+  struct ExecutionResult {
+    ExecutionResult();
+    ExecutionResult(bool sts, v8::Global<v8::Value> val);
+    ExecutionResult(ExecutionResult&& that) noexcept;
+    ExecutionResult& operator=(ExecutionResult&& that) noexcept;
+    ~ExecutionResult();
+
+    bool status = false;
+    v8::Global<v8::Value> value;
+  };
+
   static std::unique_ptr<CFXJSE_Context> Create(
       v8::Isolate* pIsolate,
       const FXJSE_CLASS_DESCRIPTOR* pGlobalClass,
@@ -32,7 +42,7 @@ class CFXJSE_Context {
 
   ~CFXJSE_Context();
 
-  v8::Isolate* GetIsolate() const { return m_pIsolate; }
+  v8::Isolate* GetIsolate() const { return isolate_; }
   v8::Local<v8::Context> GetContext();
   v8::Local<v8::Object> GetGlobalObject();
 
@@ -41,19 +51,18 @@ class CFXJSE_Context {
   void EnableCompatibleMode();
 
   // Note: `pNewThisObject` may be empty.
-  bool ExecuteScript(ByteStringView bsScript,
-                     CFXJSE_Value* pRetValue,
-                     v8::Local<v8::Object> pNewThisObject);
+  ExecutionResult ExecuteScript(ByteStringView bsScript,
+                                v8::Local<v8::Object> pNewThisObject);
 
  private:
   CFXJSE_Context(v8::Isolate* pIsolate, CXFA_ThisProxy* pProxy);
   CFXJSE_Context(const CFXJSE_Context&) = delete;
   CFXJSE_Context& operator=(const CFXJSE_Context&) = delete;
 
-  v8::Global<v8::Context> m_hContext;
-  UnownedPtr<v8::Isolate> m_pIsolate;
-  std::vector<std::unique_ptr<CFXJSE_Class>> m_rgClasses;
-  cppgc::Persistent<CXFA_ThisProxy> m_pProxy;
+  v8::Global<v8::Context> context_;
+  UnownedPtr<v8::Isolate> isolate_;
+  std::vector<std::unique_ptr<CFXJSE_Class>> classes_;
+  cppgc::Persistent<CXFA_ThisProxy> this_proxy_;
 };
 
 void FXJSE_UpdateObjectBinding(v8::Local<v8::Object> hObject,

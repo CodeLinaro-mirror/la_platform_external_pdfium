@@ -5,49 +5,95 @@
 #include "testing/utils/file_util.h"
 
 #include <stdio.h>
-#include <string.h>
 
+#include <utility>
+#include <vector>
+
+#include "build/build_config.h"
+#include "core/fxcrt/compiler_specific.h"
+#include "core/fxcrt/numerics/safe_conversions.h"
+#include "core/fxcrt/span.h"
+#include "core/fxcrt/span_io.h"
+#include "core/fxcrt/stl_util.h"
 #include "testing/utils/path_service.h"
-#include "third_party/base/numerics/safe_conversions.h"
 
-std::unique_ptr<char, pdfium::FreeDeleter> GetFileContents(const char* filename,
-                                                           size_t* retlen) {
-  FILE* file = fopen(filename, "rb");
+#if BUILDFLAG(IS_POSIX)
+#include <unistd.h>
+#endif
+
+#if BUILDFLAG(IS_WIN)
+#include <windows.h>
+#endif
+
+namespace pdfium {
+
+void FileCloser::operator()(FILE* f) const {
+  if (f) {
+    fclose(f);
+  }
+}
+
+#if BUILDFLAG(IS_POSIX)
+ScopedFD::ScopedFD() = default;
+ScopedFD::ScopedFD(int fd) : fd_(fd) {}
+ScopedFD::~ScopedFD() {
+  if (fd_ >= 0) {
+    close(fd_);
+  }
+}
+#endif  // BUILDFLAG(IS_POSIX)
+
+#if BUILDFLAG(IS_WIN)
+ScopedHandle::ScopedHandle() = default;
+ScopedHandle::ScopedHandle(HANDLE handle) : handle_(handle) {}
+ScopedHandle::~ScopedHandle() {
+  if (handle_ && handle_ != INVALID_HANDLE_VALUE) {
+    CloseHandle(handle_);
+  }
+}
+#endif  // BUILDFLAG(IS_WIN)
+
+}  // namespace pdfium
+
+bool CanReadFile(const char* filename) {
+  pdfium::ScopedFILE file(fopen(filename, "rb"));
+  return !!file;
+}
+
+std::vector<uint8_t> GetFileContents(const char* filename) {
+  pdfium::ScopedFILE file(fopen(filename, "rb"));
   if (!file) {
-    fprintf(stderr, "Failed to open: %s\n", filename);
-    return nullptr;
+    UNSAFE_TODO(fprintf(stderr, "Failed to open: %s\n", filename));
+    return {};
   }
-  (void)fseek(file, 0, SEEK_END);
-  size_t file_length = ftell(file);
+  (void)fseek(file.get(), 0, SEEK_END);
+  size_t file_length = ftell(file.get());
   if (!file_length) {
-    return nullptr;
+    return {};
   }
-  (void)fseek(file, 0, SEEK_SET);
-  std::unique_ptr<char, pdfium::FreeDeleter> buffer(
-      static_cast<char*>(malloc(file_length)));
-  if (!buffer) {
-    return nullptr;
-  }
-  size_t bytes_read = fread(buffer.get(), 1, file_length, file);
-  (void)fclose(file);
+  (void)fseek(file.get(), 0, SEEK_SET);
+  std::vector<uint8_t> buffer(file_length);
+  pdfium::span<uint8_t> items_read = fxcrt::spanread(buffer, file.get());
+  size_t bytes_read = items_read.size();
   if (bytes_read != file_length) {
-    fprintf(stderr, "Failed to read: %s\n", filename);
-    return nullptr;
+    UNSAFE_TODO(fprintf(stderr, "Failed to read: %s\n", filename));
+    return {};
   }
-  *retlen = bytes_read;
   return buffer;
 }
 
 FileAccessForTesting::FileAccessForTesting(const std::string& file_name) {
-  std::string file_path;
-  if (!PathService::GetTestFilePath(file_name, &file_path))
+  std::string file_path = PathService::GetTestFilePath(file_name);
+  if (file_path.empty()) {
     return;
+  }
 
-  file_contents_ = GetFileContents(file_path.c_str(), &file_length_);
-  if (!file_contents_)
+  file_contents_ = GetFileContents(file_path.c_str());
+  if (file_contents_.empty()) {
     return;
+  }
 
-  m_FileLen = static_cast<unsigned long>(file_length_);
+  m_FileLen = pdfium::checked_cast<unsigned long>(file_contents_.size());
   m_GetBlock = SGetBlock;
   m_Param = this;
 }
@@ -55,8 +101,9 @@ FileAccessForTesting::FileAccessForTesting(const std::string& file_name) {
 int FileAccessForTesting::GetBlockImpl(unsigned long pos,
                                        unsigned char* pBuf,
                                        unsigned long size) {
-  memcpy(pBuf, file_contents_.get() + pos, size);
-  return pdfium::base::checked_cast<int>(size);
+  fxcrt::Copy(pdfium::span(file_contents_).subspan(pos, size),
+              UNSAFE_TODO(pdfium::span(pBuf, size)));
+  return size ? 1 : 0;
 }
 
 // static

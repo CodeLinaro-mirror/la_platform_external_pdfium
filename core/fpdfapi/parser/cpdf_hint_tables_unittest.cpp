@@ -17,40 +17,47 @@
 #include "core/fpdfapi/parser/cpdf_stream.h"
 #include "core/fpdfapi/parser/cpdf_syntax_parser.h"
 #include "core/fxcrt/bytestring.h"
-#include "core/fxcrt/cfx_read_only_string_stream.h"
-#include "core/fxcrt/fx_stream.h"
+#include "core/fxcrt/cfx_fileaccess_stream.h"
+#include "core/fxcrt/cfx_read_only_container_stream.h"
+#include "core/fxcrt/check.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "testing/utils/path_service.h"
-#include "third_party/base/check.h"
 
 namespace {
 
 RetainPtr<CPDF_ReadValidator> MakeValidatorFromFile(
     const std::string& file_name) {
-  std::string file_path;
-  PathService::GetTestFilePath(file_name, &file_path);
-  DCHECK(!file_path.empty());
-  return pdfium::MakeRetain<CPDF_ReadValidator>(
-      IFX_SeekableReadStream::CreateFromFilename(file_path.c_str()), nullptr);
+  std::string file_path = PathService::GetTestFilePath(file_name);
+  if (file_path.empty()) {
+    return nullptr;
+  }
+  auto stream = CFX_FileAccessStream::CreateFromFilename(file_path.c_str());
+  if (!stream) {
+    return nullptr;
+  }
+  return pdfium::MakeRetain<CPDF_ReadValidator>(std::move(stream), nullptr);
 }
 
 std::unique_ptr<CPDF_DataAvail> MakeDataAvailFromFile(
     const std::string& file_name) {
-  return std::make_unique<CPDF_DataAvail>(nullptr,
-                                          MakeValidatorFromFile(file_name));
+  auto validator = MakeValidatorFromFile(file_name);
+  if (!validator) {
+    return nullptr;
+  }
+  return std::make_unique<CPDF_DataAvail>(nullptr, std::move(validator));
 }
 
 class TestLinearizedHeader final : public CPDF_LinearizedHeader {
  public:
-  TestLinearizedHeader(const CPDF_Dictionary* pDict,
+  TestLinearizedHeader(const CPDF_Dictionary* dict,
                        FX_FILESIZE szLastXRefOffset)
-      : CPDF_LinearizedHeader(pDict, szLastXRefOffset) {}
+      : CPDF_LinearizedHeader(dict, szLastXRefOffset) {}
 
   static std::unique_ptr<CPDF_LinearizedHeader> MakeHeader(
       ByteString inline_data) {
-    CPDF_SyntaxParser parser(
-        pdfium::MakeRetain<CFX_ReadOnlyStringStream>(std::move(inline_data)));
+    CPDF_SyntaxParser parser(pdfium::MakeRetain<CFX_ReadOnlyByteStringStream>(
+        std::move(inline_data)));
     RetainPtr<CPDF_Dictionary> dict =
         ToDictionary(parser.GetObjectBody(nullptr));
     DCHECK(dict);
@@ -65,6 +72,7 @@ using HintTablesTest = TestWithPageModule;
 
 TEST_F(HintTablesTest, Load) {
   auto data_avail = MakeDataAvailFromFile("feature_linearized_loading.pdf");
+  ASSERT_TRUE(data_avail);
   ASSERT_EQ(CPDF_DataAvail::kDataAvailable, data_avail->IsDocAvail(nullptr));
 
   ASSERT_TRUE(data_avail->GetHintTablesForTest());
@@ -92,6 +100,7 @@ TEST_F(HintTablesTest, Load) {
 
 TEST_F(HintTablesTest, PageAndGroupInfos) {
   auto data_avail = MakeDataAvailFromFile("feature_linearized_loading.pdf");
+  ASSERT_TRUE(data_avail);
   ASSERT_EQ(CPDF_DataAvail::kDataAvailable, data_avail->IsDocAvail(nullptr));
 
   const CPDF_HintTables* hint_tables = data_avail->GetHintTablesForTest();
@@ -120,35 +129,35 @@ TEST_F(HintTablesTest, PageAndGroupInfos) {
   // SharedGroupInfo
   ASSERT_EQ(6u, hint_tables->SharedGroupInfos().size());
 
-  EXPECT_EQ(777, hint_tables->SharedGroupInfos()[0].m_szOffset);
-  EXPECT_EQ(254u, hint_tables->SharedGroupInfos()[0].m_dwLength);
-  EXPECT_EQ(39u, hint_tables->SharedGroupInfos()[0].m_dwStartObjNum);
-  EXPECT_EQ(1u, hint_tables->SharedGroupInfos()[0].m_dwObjectsCount);
+  EXPECT_EQ(777, hint_tables->SharedGroupInfos()[0].offset_);
+  EXPECT_EQ(254u, hint_tables->SharedGroupInfos()[0].length_);
+  EXPECT_EQ(39u, hint_tables->SharedGroupInfos()[0].start_obj_num_);
+  EXPECT_EQ(1u, hint_tables->SharedGroupInfos()[0].objects_count_);
 
-  EXPECT_EQ(1031, hint_tables->SharedGroupInfos()[1].m_szOffset);
-  EXPECT_EQ(389u, hint_tables->SharedGroupInfos()[1].m_dwLength);
-  EXPECT_EQ(40u, hint_tables->SharedGroupInfos()[1].m_dwStartObjNum);
-  EXPECT_EQ(1u, hint_tables->SharedGroupInfos()[1].m_dwObjectsCount);
+  EXPECT_EQ(1031, hint_tables->SharedGroupInfos()[1].offset_);
+  EXPECT_EQ(389u, hint_tables->SharedGroupInfos()[1].length_);
+  EXPECT_EQ(40u, hint_tables->SharedGroupInfos()[1].start_obj_num_);
+  EXPECT_EQ(1u, hint_tables->SharedGroupInfos()[1].objects_count_);
 
-  EXPECT_EQ(1420, hint_tables->SharedGroupInfos()[2].m_szOffset);
-  EXPECT_EQ(726u, hint_tables->SharedGroupInfos()[2].m_dwLength);
-  EXPECT_EQ(41u, hint_tables->SharedGroupInfos()[2].m_dwStartObjNum);
-  EXPECT_EQ(1u, hint_tables->SharedGroupInfos()[2].m_dwObjectsCount);
+  EXPECT_EQ(1420, hint_tables->SharedGroupInfos()[2].offset_);
+  EXPECT_EQ(726u, hint_tables->SharedGroupInfos()[2].length_);
+  EXPECT_EQ(41u, hint_tables->SharedGroupInfos()[2].start_obj_num_);
+  EXPECT_EQ(1u, hint_tables->SharedGroupInfos()[2].objects_count_);
 
-  EXPECT_EQ(2146, hint_tables->SharedGroupInfos()[3].m_szOffset);
-  EXPECT_EQ(290u, hint_tables->SharedGroupInfos()[3].m_dwLength);
-  EXPECT_EQ(42u, hint_tables->SharedGroupInfos()[3].m_dwStartObjNum);
-  EXPECT_EQ(1u, hint_tables->SharedGroupInfos()[3].m_dwObjectsCount);
+  EXPECT_EQ(2146, hint_tables->SharedGroupInfos()[3].offset_);
+  EXPECT_EQ(290u, hint_tables->SharedGroupInfos()[3].length_);
+  EXPECT_EQ(42u, hint_tables->SharedGroupInfos()[3].start_obj_num_);
+  EXPECT_EQ(1u, hint_tables->SharedGroupInfos()[3].objects_count_);
 
-  EXPECT_EQ(2436, hint_tables->SharedGroupInfos()[4].m_szOffset);
-  EXPECT_EQ(2669u, hint_tables->SharedGroupInfos()[4].m_dwLength);
-  EXPECT_EQ(43u, hint_tables->SharedGroupInfos()[4].m_dwStartObjNum);
-  EXPECT_EQ(1u, hint_tables->SharedGroupInfos()[4].m_dwObjectsCount);
+  EXPECT_EQ(2436, hint_tables->SharedGroupInfos()[4].offset_);
+  EXPECT_EQ(2669u, hint_tables->SharedGroupInfos()[4].length_);
+  EXPECT_EQ(43u, hint_tables->SharedGroupInfos()[4].start_obj_num_);
+  EXPECT_EQ(1u, hint_tables->SharedGroupInfos()[4].objects_count_);
 
-  EXPECT_EQ(10939, hint_tables->SharedGroupInfos()[5].m_szOffset);
-  EXPECT_EQ(544u, hint_tables->SharedGroupInfos()[5].m_dwLength);
-  EXPECT_EQ(4u, hint_tables->SharedGroupInfos()[5].m_dwStartObjNum);
-  EXPECT_EQ(1u, hint_tables->SharedGroupInfos()[5].m_dwObjectsCount);
+  EXPECT_EQ(10939, hint_tables->SharedGroupInfos()[5].offset_);
+  EXPECT_EQ(544u, hint_tables->SharedGroupInfos()[5].length_);
+  EXPECT_EQ(4u, hint_tables->SharedGroupInfos()[5].start_obj_num_);
+  EXPECT_EQ(1u, hint_tables->SharedGroupInfos()[5].objects_count_);
 }
 
 TEST_F(HintTablesTest, FirstPageOffset) {
@@ -161,6 +170,7 @@ TEST_F(HintTablesTest, FirstPageOffset) {
   // This hint table is extracted from linearized file, generated by qpdf tool.
   RetainPtr<CPDF_ReadValidator> validator =
       MakeValidatorFromFile("hint_table_102p.bin");
+  ASSERT_TRUE(validator);
   CPDF_SyntaxParser parser(validator, 0);
   RetainPtr<CPDF_Stream> stream = ToStream(parser.GetObjectBody(nullptr));
   ASSERT_TRUE(stream);

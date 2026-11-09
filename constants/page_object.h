@@ -8,16 +8,18 @@
 namespace pdfium {
 namespace page_object {
 
-extern const char kType[];
-extern const char kParent[];
-extern const char kResources[];
-extern const char kMediaBox[];
-extern const char kCropBox[];
-extern const char kBleedBox[];
-extern const char kTrimBox[];
-extern const char kArtBox[];
-extern const char kContents[];
-extern const char kRotate[];
+// ISO 32000-1:2008 spec, table 30.
+// Entries in a page object.
+const char kType[] = "Type";
+const char kParent[] = "Parent";
+const char kResources[] = "Resources";
+const char kMediaBox[] = "MediaBox";
+const char kCropBox[] = "CropBox";
+const char kBleedBox[] = "BleedBox";
+const char kTrimBox[] = "TrimBox";
+const char kArtBox[] = "ArtBox";
+const char kContents[] = "Contents";
+const char kRotate[] = "Rotate";
 
 }  // namespace page_object
 }  // namespace pdfium

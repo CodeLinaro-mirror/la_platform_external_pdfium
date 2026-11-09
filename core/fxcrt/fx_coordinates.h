@@ -8,12 +8,9 @@
 #define CORE_FXCRT_FX_COORDINATES_H_
 
 #include <stdint.h>
+#include <stdlib.h>
 
-#ifndef NDEBUG
-#include <iosfwd>
-#endif
-
-#include "third_party/base/containers/span.h"
+#include "core/fxcrt/span.h"
 
 template <class BaseType>
 class CFX_PTemplate {
@@ -24,12 +21,8 @@ class CFX_PTemplate {
   CFX_PTemplate(const CFX_PTemplate& other) = default;
   CFX_PTemplate& operator=(const CFX_PTemplate& other) = default;
 
-  bool operator==(const CFX_PTemplate& other) const {
-    return x == other.x && y == other.y;
-  }
-  bool operator!=(const CFX_PTemplate& other) const {
-    return !(*this == other);
-  }
+  friend constexpr bool operator==(const CFX_PTemplate&,
+                                   const CFX_PTemplate&) = default;
   CFX_PTemplate& operator+=(const CFX_PTemplate<BaseType>& obj) {
     x += obj.x;
     y += obj.y;
@@ -54,6 +47,10 @@ using CFX_Point16 = CFX_PTemplate<int16_t>;
 using CFX_Point = CFX_PTemplate<int32_t>;
 using CFX_PointF = CFX_PTemplate<float>;
 
+inline CFX_PointF operator*(float f, CFX_PointF p) {
+  return {f * p.x, f * p.y};
+}
+
 template <class BaseType>
 class CFX_STemplate {
  public:
@@ -73,12 +70,8 @@ class CFX_STemplate {
     width = 0;
     height = 0;
   }
-  bool operator==(const CFX_STemplate& other) const {
-    return width == other.width && height == other.height;
-  }
-  bool operator!=(const CFX_STemplate& other) const {
-    return !(*this == other);
-  }
+  friend constexpr bool operator==(const CFX_STemplate&,
+                                   const CFX_STemplate&) = default;
   CFX_STemplate& operator+=(const CFX_STemplate<BaseType>& obj) {
     width += obj.width;
     height += obj.height;
@@ -170,9 +163,12 @@ struct FX_RECT {
     bottom += dy;
   }
 
-  bool operator==(const FX_RECT& src) const {
-    return left == src.left && right == src.right && top == src.top &&
-           bottom == src.bottom;
+  friend constexpr bool operator==(const FX_RECT&, const FX_RECT&) = default;
+  bool Near(const FX_RECT& other, int tolerance) const {
+    return abs(left - other.left) <= tolerance &&
+           abs(top - other.top) <= tolerance &&
+           abs(right - other.right) <= tolerance &&
+           abs(bottom - other.bottom) <= tolerance;
   }
 
   bool Contains(int x, int y) const {
@@ -265,20 +261,14 @@ class CFX_FloatRect {
   // Rounds LBRT values.
   FX_RECT ToRoundedFxRect() const;
 
-  bool operator==(const CFX_FloatRect& other) const {
-    return left == other.left && right == other.right && top == other.top &&
-           bottom == other.bottom;
-  }
+  friend constexpr bool operator==(const CFX_FloatRect&,
+                                   const CFX_FloatRect&) = default;
 
   float left = 0.0f;
   float bottom = 0.0f;
   float right = 0.0f;
   float top = 0.0f;
 };
-
-#ifndef NDEBUG
-std::ostream& operator<<(std::ostream& os, const CFX_FloatRect& rect);
-#endif
 
 // LTWH rectangles (y-axis runs downwards).
 class CFX_RectF {
@@ -415,13 +405,8 @@ class CFX_RectF {
     rect.Intersect(*this);
     return !rect.IsEmpty(fEpsilon);
   }
-  friend bool operator==(const CFX_RectF& rc1, const CFX_RectF& rc2) {
-    return rc1.left == rc2.left && rc1.top == rc2.top &&
-           rc1.width == rc2.width && rc1.height == rc2.height;
-  }
-  friend bool operator!=(const CFX_RectF& rc1, const CFX_RectF& rc2) {
-    return !(rc1 == rc2);
-  }
+  friend constexpr bool operator==(const CFX_RectF&,
+                                   const CFX_RectF&) = default;
 
   CFX_FloatRect ToFloatRect() const {
     // Note, we flip top/bottom here because the CFX_FloatRect has the
@@ -439,10 +424,6 @@ class CFX_RectF {
   float height = 0.0f;
 };
 
-#ifndef NDEBUG
-std::ostream& operator<<(std::ostream& os, const CFX_RectF& rect);
-#endif  // NDEBUG
-
 // The matrix is of the form:
 // | a  b  0 |
 // | c  d  0 |
@@ -451,23 +432,22 @@ std::ostream& operator<<(std::ostream& os, const CFX_RectF& rect);
 //
 class CFX_Matrix {
  public:
-  CFX_Matrix() = default;
+  constexpr CFX_Matrix() = default;
 
-  explicit CFX_Matrix(const float n[6])
-      : a(n[0]), b(n[1]), c(n[2]), d(n[3]), e(n[4]), f(n[5]) {}
-
-  CFX_Matrix(float a1, float b1, float c1, float d1, float e1, float f1)
+  constexpr CFX_Matrix(float a1,
+                       float b1,
+                       float c1,
+                       float d1,
+                       float e1,
+                       float f1)
       : a(a1), b(b1), c(c1), d(d1), e(e1), f(f1) {}
 
   CFX_Matrix(const CFX_Matrix& other) = default;
 
   CFX_Matrix& operator=(const CFX_Matrix& other) = default;
 
-  bool operator==(const CFX_Matrix& other) const {
-    return a == other.a && b == other.b && c == other.c && d == other.d &&
-           e == other.e && f == other.f;
-  }
-  bool operator!=(const CFX_Matrix& other) const { return !(*this == other); }
+  friend constexpr bool operator==(const CFX_Matrix&,
+                                   const CFX_Matrix&) = default;
 
   CFX_Matrix operator*(const CFX_Matrix& right) const {
     return CFX_Matrix(a * right.a + b * right.c, a * right.b + b * right.d,

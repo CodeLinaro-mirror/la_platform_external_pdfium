@@ -13,30 +13,37 @@
 #include "build/build_config.h"
 #include "core/fxcrt/fx_coordinates.h"
 #include "core/fxcrt/retain_ptr.h"
+#include "core/fxcrt/span.h"
 #include "core/fxcrt/unowned_ptr.h"
 #include "core/fxge/cfx_path.h"
 #include "core/fxge/dib/fx_dib.h"
-#include "core/fxge/render_defines.h"
 #include "core/fxge/renderdevicedriver_iface.h"
-#include "third_party/base/containers/span.h"
+
+#if BUILDFLAG(IS_WIN)
+#include <windows.h>
+#endif
 
 class CFX_DIBBase;
 class CFX_DIBitmap;
 class CFX_Font;
 class CFX_GraphStateData;
-class CFX_ImageRenderer;
 class PauseIndicatorIface;
-class TextCharPos;
 struct CFX_Color;
 struct CFX_FillRenderOptions;
 struct CFX_TextRenderOptions;
+struct TextCharPos;
 
 enum class BorderStyle { kSolid, kDash, kBeveled, kInset, kUnderline };
 
-// Base class for all render devices. Derived classes must call
-// SetDeviceDriver() to fully initialize the class. Until then, class methods
-// are not safe to call, or may return invalid results.
-class CFX_RenderDevice {
+#if BUILDFLAG(IS_WIN)
+class CFX_PSFontTracker;
+#endif
+
+#if defined(PDF_USE_SKIA)
+class SkCanvas;
+#endif
+
+class CFX_RenderDevice final {
  public:
   class StateRestorer {
    public:
@@ -44,30 +51,72 @@ class CFX_RenderDevice {
     ~StateRestorer();
 
    private:
-    UnownedPtr<CFX_RenderDevice> m_pDevice;
+    UnownedPtr<CFX_RenderDevice> device_;
   };
 
-  virtual ~CFX_RenderDevice();
+  static std::unique_ptr<CFX_RenderDevice> CreateForBitmap(
+      RetainPtr<CFX_DIBitmap> bitmap,
+      bool rgb_byte_order = false);
+
+  static std::unique_ptr<CFX_RenderDevice>
+  CreateForBitmapWithBackdropAndGroupKnockout(
+      RetainPtr<CFX_DIBitmap> bitmap,
+      RetainPtr<CFX_DIBitmap> backdrop_bitmap,
+      bool group_knockout);
+
+  static std::unique_ptr<CFX_RenderDevice>
+  CreateForNewBitmap(int width, int height, FXDIB_Format format);
+
+  static std::unique_ptr<CFX_RenderDevice> CreateForNewBitmapWithBackdrop(
+      int width,
+      int height,
+      FXDIB_Format format,
+      RetainPtr<CFX_DIBitmap> backdrop);
+
+#if BUILDFLAG(IS_WIN)
+  static std::unique_ptr<CFX_RenderDevice> CreateForWindowsDC(
+      HDC hdc,
+      CFX_PSFontTracker* ps_font_tracker);
+#endif
+
+#if defined(PDF_USE_SKIA)
+  static std::unique_ptr<CFX_RenderDevice> CreateForSkiaCanvas(
+      SkCanvas& canvas);
+#endif
 
   static CFX_Matrix GetFlipMatrix(float width,
                                   float height,
                                   float left,
                                   float top);
 
+  ~CFX_RenderDevice();
+
+  void Clear(uint32_t color);
+  bool CanUseARGBPremul() const;
+
   void SaveState();
   void RestoreState(bool bKeepSaved);
 
-  int GetWidth() const { return m_Width; }
-  int GetHeight() const { return m_Height; }
-  DeviceType GetDeviceType() const { return m_DeviceType; }
-  int GetRenderCaps() const { return m_RenderCaps; }
-  int GetDeviceCaps(int id) const;
-  RetainPtr<CFX_DIBitmap> GetBitmap() const;
-  void SetBitmap(const RetainPtr<CFX_DIBitmap>& pBitmap);
-  bool CreateCompatibleBitmap(const RetainPtr<CFX_DIBitmap>& pDIB,
-                              int width,
-                              int height) const;
-  const FX_RECT& GetClipBox() const { return m_ClipBox; }
+  int GetWidth() const { return width_; }
+  int GetHeight() const { return height_; }
+  DeviceType GetDeviceType() const { return device_type_; }
+  bool RenderCapGetBits() const { return render_cap_get_bits_; }
+  bool RenderCapBlendMode() const { return render_cap_blend_mode_; }
+  bool RenderCapSoftClip() const { return render_cap_soft_clip_; }
+  bool RenderCapAlphaOutput() const { return render_cap_alpha_output_; }
+#if defined(PDF_USE_SKIA)
+  bool RenderCapShading() const { return render_cap_shading_; }
+#endif
+#if BUILDFLAG(IS_WIN)
+  int GetHorzSize() const;
+  int GetVertSize() const;
+#endif
+  RetainPtr<CFX_DIBitmap> GetBitmap();
+  RetainPtr<const CFX_DIBitmap> GetBitmap() const;
+  [[nodiscard]] bool CreateCompatibleBitmap(const RetainPtr<CFX_DIBitmap>& pDIB,
+                                            int width,
+                                            int height) const;
+  const FX_RECT& GetClipBox() const { return clip_box_; }
   void SetBaseClip(const FX_RECT& rect);
   bool SetClip_PathFill(const CFX_Path& path,
                         const CFX_Matrix* pObject2Device,
@@ -82,85 +131,68 @@ class CFX_RenderDevice {
                 uint32_t fill_color,
                 uint32_t stroke_color,
                 const CFX_FillRenderOptions& fill_options);
-  bool DrawPathWithBlend(const CFX_Path& path,
-                         const CFX_Matrix* pObject2Device,
-                         const CFX_GraphStateData* pGraphState,
-                         uint32_t fill_color,
-                         uint32_t stroke_color,
-                         const CFX_FillRenderOptions& fill_options,
-                         BlendMode blend_type);
-  bool FillRect(const FX_RECT& rect, uint32_t color) {
-    return FillRectWithBlend(rect, color, BlendMode::kNormal);
-  }
+  bool FillRect(const FX_RECT& rect, uint32_t color);
 
-  RetainPtr<CFX_DIBitmap> GetBackDrop();
-  bool GetDIBits(const RetainPtr<CFX_DIBitmap>& pBitmap, int left, int top);
-  bool SetDIBits(const RetainPtr<CFX_DIBBase>& pBitmap, int left, int top) {
-    return SetDIBitsWithBlend(pBitmap, left, top, BlendMode::kNormal);
-  }
-  bool SetDIBitsWithBlend(const RetainPtr<CFX_DIBBase>& pBitmap,
+  RetainPtr<const CFX_DIBitmap> GetBackDrop() const;
+  bool GetDIBits(RetainPtr<CFX_DIBitmap> bitmap, int left, int top) const;
+  bool SetDIBits(RetainPtr<const CFX_DIBBase> bitmap, int left, int top);
+  bool SetDIBitsWithBlend(RetainPtr<const CFX_DIBBase> bitmap,
                           int left,
                           int top,
                           BlendMode blend_mode);
-  bool StretchDIBits(const RetainPtr<CFX_DIBBase>& pBitmap,
+  bool StretchDIBits(RetainPtr<const CFX_DIBBase> bitmap,
                      int left,
                      int top,
                      int dest_width,
-                     int dest_height) {
-    return StretchDIBitsWithFlagsAndBlend(pBitmap, left, top, dest_width,
-                                          dest_height, FXDIB_ResampleOptions(),
-                                          BlendMode::kNormal);
-  }
-  bool StretchDIBitsWithFlagsAndBlend(const RetainPtr<CFX_DIBBase>& pBitmap,
+                     int dest_height);
+  bool StretchDIBitsWithFlagsAndBlend(RetainPtr<const CFX_DIBBase> bitmap,
                                       int left,
                                       int top,
                                       int dest_width,
                                       int dest_height,
                                       const FXDIB_ResampleOptions& options,
                                       BlendMode blend_mode);
-  bool SetBitMask(const RetainPtr<CFX_DIBBase>& pBitmap,
+  bool SetBitMask(RetainPtr<const CFX_DIBBase> bitmap,
                   int left,
                   int top,
                   uint32_t argb);
-  bool StretchBitMask(const RetainPtr<CFX_DIBBase>& pBitmap,
+  bool StretchBitMask(RetainPtr<CFX_DIBBase> bitmap,
                       int left,
                       int top,
                       int dest_width,
                       int dest_height,
                       uint32_t color);
-  bool StretchBitMaskWithFlags(const RetainPtr<CFX_DIBBase>& pBitmap,
+  bool StretchBitMaskWithFlags(RetainPtr<CFX_DIBBase> bitmap,
                                int left,
                                int top,
                                int dest_width,
                                int dest_height,
                                uint32_t argb,
                                const FXDIB_ResampleOptions& options);
-  bool StartDIBits(const RetainPtr<CFX_DIBBase>& pBitmap,
-                   int bitmap_alpha,
-                   uint32_t color,
-                   const CFX_Matrix& matrix,
-                   const FXDIB_ResampleOptions& options,
-                   std::unique_ptr<CFX_ImageRenderer>* handle) {
-    return StartDIBitsWithBlend(pBitmap, bitmap_alpha, color, matrix, options,
-                                handle, BlendMode::kNormal);
-  }
-  bool StartDIBitsWithBlend(const RetainPtr<CFX_DIBBase>& pBitmap,
-                            int bitmap_alpha,
-                            uint32_t argb,
-                            const CFX_Matrix& matrix,
-                            const FXDIB_ResampleOptions& options,
-                            std::unique_ptr<CFX_ImageRenderer>* handle,
-                            BlendMode blend_mode);
-  bool ContinueDIBits(CFX_ImageRenderer* handle, PauseIndicatorIface* pPause);
+  RenderDeviceDriverIface::StartResult StartDIBits(
+      RetainPtr<const CFX_DIBBase> bitmap,
+      float alpha,
+      uint32_t argb,
+      const CFX_Matrix& matrix,
+      const FXDIB_ResampleOptions& options);
+  RenderDeviceDriverIface::StartResult StartDIBitsWithBlend(
+      RetainPtr<const CFX_DIBBase> bitmap,
+      float alpha,
+      uint32_t argb,
+      const CFX_Matrix& matrix,
+      const FXDIB_ResampleOptions& options,
+      BlendMode blend_mode);
+  bool ContinueDIBits(RenderDeviceDriverIface::Continuation* continuation,
+                      PauseIndicatorIface* pPause);
 
   bool DrawNormalText(pdfium::span<const TextCharPos> pCharPos,
-                      CFX_Font* pFont,
+                      CFX_Font* font,
                       float font_size,
                       const CFX_Matrix& mtText2Device,
                       uint32_t fill_color,
                       const CFX_TextRenderOptions& options);
   bool DrawTextPath(pdfium::span<const TextCharPos> pCharPos,
-                    CFX_Font* pFont,
+                    CFX_Font* font,
                     float font_size,
                     const CFX_Matrix& mtText2User,
                     const CFX_Matrix* pUser2Device,
@@ -202,36 +234,55 @@ class CFX_RenderDevice {
                   int32_t nTransparency,
                   int32_t nStartGray,
                   int32_t nEndGray);
-  bool DrawShading(const CPDF_ShadingPattern* pPattern,
-                   const CFX_Matrix* pMatrix,
-                   const FX_RECT& clip_rect,
-                   int alpha,
-                   bool bAlphaMode);
 
-  // Multiplies the device by a constant alpha, returning `true` on success.
+  // See RenderDeviceDriverIface methods of the same name.
   bool MultiplyAlpha(float alpha);
+  bool MultiplyAlphaMask(RetainPtr<const CFX_DIBitmap> mask);
 
-  // Multiplies the device by an alpha mask, returning `true` on success.
-  bool MultiplyAlpha(const RetainPtr<CFX_DIBBase>& mask);
-
-#if defined(_SKIA_SUPPORT_)
-  bool SetBitsWithMask(const RetainPtr<CFX_DIBBase>& pBitmap,
-                       const RetainPtr<CFX_DIBBase>& pMask,
+#if defined(PDF_USE_SKIA)
+  bool DrawShading(const CPDF_ShadingPattern& pattern,
+                   const CFX_Matrix& matrix,
+                   const FX_RECT& clip_rect,
+                   int alpha);
+  bool SetBitsWithMask(RetainPtr<const CFX_DIBBase> bitmap,
+                       RetainPtr<const CFX_DIBBase> mask,
                        int left,
                        int top,
-                       int bitmap_alpha,
+                       float alpha,
                        BlendMode blend_type);
+  void SyncInternalBitmaps();
+#endif  // defined(PDF_USE_SKIA)
+
+ private:
+  CFX_RenderDevice();
+#if BUILDFLAG(IS_WIN)
+  CFX_RenderDevice(HDC hdc, CFX_PSFontTracker* ps_font_tracker);
 #endif
 
- protected:
-  CFX_RenderDevice();
+  [[nodiscard]] bool Attach(RetainPtr<CFX_DIBitmap> pBitmap);
+  [[nodiscard]] bool AttachWithRgbByteOrder(RetainPtr<CFX_DIBitmap> pBitmap,
+                                            bool bRgbByteOrder);
+  [[nodiscard]] bool AttachWithBackdropAndGroupKnockout(
+      RetainPtr<CFX_DIBitmap> pBitmap,
+      RetainPtr<CFX_DIBitmap> pBackdropBitmap,
+      bool bGroupKnockout);
+#if defined(PDF_USE_SKIA)
+  [[nodiscard]] bool AttachCanvas(SkCanvas& canvas);
+#endif
+
+  [[nodiscard]] bool Create(int width, int height, FXDIB_Format format);
+  [[nodiscard]] bool CreateWithBackdrop(int width,
+                                        int height,
+                                        FXDIB_Format format,
+                                        RetainPtr<CFX_DIBitmap> backdrop);
+
+  void SetBitmap(RetainPtr<CFX_DIBitmap> bitmap);
 
   void SetDeviceDriver(std::unique_ptr<RenderDeviceDriverIface> pDriver);
   RenderDeviceDriverIface* GetDeviceDriver() const {
-    return m_pDeviceDriver.get();
+    return device_driver_.get();
   }
 
- private:
   void InitDeviceInfo();
   void UpdateClipBox();
   bool DrawFillStrokePath(const CFX_Path& path,
@@ -239,32 +290,69 @@ class CFX_RenderDevice {
                           const CFX_GraphStateData* pGraphState,
                           uint32_t fill_color,
                           uint32_t stroke_color,
-                          const CFX_FillRenderOptions& fill_options,
-                          BlendMode blend_type);
+                          const CFX_FillRenderOptions& fill_options);
   bool DrawCosmeticLine(const CFX_PointF& ptMoveTo,
                         const CFX_PointF& ptLineTo,
                         uint32_t color,
-                        const CFX_FillRenderOptions& fill_options,
-                        BlendMode blend_type);
+                        const CFX_FillRenderOptions& fill_options);
   void DrawZeroAreaPath(const std::vector<CFX_Path::Point>& path,
                         const CFX_Matrix* matrix,
                         bool adjust,
                         bool aliased_path,
                         uint32_t fill_color,
-                        uint8_t fill_alpha,
-                        BlendMode blend_type);
-  bool FillRectWithBlend(const FX_RECT& rect,
-                         uint32_t color,
-                         BlendMode blend_type);
+                        uint8_t fill_alpha);
 
-  RetainPtr<CFX_DIBitmap> m_pBitmap;
-  int m_Width = 0;
-  int m_Height = 0;
-  int m_bpp = 0;
-  int m_RenderCaps = 0;
-  DeviceType m_DeviceType = DeviceType::kDisplay;
-  FX_RECT m_ClipBox;
-  std::unique_ptr<RenderDeviceDriverIface> m_pDeviceDriver;
+  bool AttachImpl(RetainPtr<CFX_DIBitmap> pBitmap,
+                  bool bRgbByteOrder,
+                  RetainPtr<CFX_DIBitmap> pBackdropBitmap,
+                  bool bGroupKnockout);
+
+#if defined(PDF_USE_AGG)
+  // Implemented in agg/cfx_agg_devicedriver.cpp
+  bool AttachAggImpl(RetainPtr<CFX_DIBitmap> pBitmap,
+                     bool bRgbByteOrder,
+                     RetainPtr<CFX_DIBitmap> pBackdropBitmap,
+                     bool bGroupKnockout);
+
+  // Implemented in agg/cfx_agg_devicedriver.cpp
+  bool CreateAgg(int width,
+                 int height,
+                 FXDIB_Format format,
+                 RetainPtr<CFX_DIBitmap> pBackdropBitmap);
+#endif
+
+#if defined(PDF_USE_SKIA)
+  // Implemented in skia/fx_skia_device.cpp
+  bool AttachSkiaImpl(RetainPtr<CFX_DIBitmap> pBitmap,
+                      bool bRgbByteOrder,
+                      RetainPtr<CFX_DIBitmap> pBackdropBitmap,
+                      bool bGroupKnockout);
+
+  // Implemented in skia/fx_skia_device.cpp
+  bool CreateSkia(int width,
+                  int height,
+                  FXDIB_Format format,
+                  RetainPtr<CFX_DIBitmap> pBackdropBitmap);
+#endif
+
+  RetainPtr<CFX_DIBitmap> bitmap_;
+  int width_ = 0;
+  int height_ = 0;
+  int bpp_ = 0;
+  bool render_cap_get_bits_ = false;
+  bool render_cap_alpha_image_ = false;
+  bool render_cap_blend_mode_ = false;
+  bool render_cap_soft_clip_ = false;
+  bool render_cap_alpha_output_ = false;
+  bool render_cap_bytemask_output_ = false;
+#if defined(PDF_USE_SKIA)
+  bool render_cap_fillstroke_path_ = false;
+  bool render_cap_shading_ = false;
+  bool render_cap_premultiplied_alpha_ = false;
+#endif
+  DeviceType device_type_ = DeviceType::kDisplay;
+  FX_RECT clip_box_;
+  std::unique_ptr<RenderDeviceDriverIface> device_driver_;
 };
 
 #endif  // CORE_FXGE_CFX_RENDERDEVICE_H_

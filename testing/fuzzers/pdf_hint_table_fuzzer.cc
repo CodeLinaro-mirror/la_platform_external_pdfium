@@ -11,14 +11,17 @@
 #include "core/fpdfapi/parser/cpdf_linearized_header.h"
 #include "core/fpdfapi/parser/cpdf_number.h"
 #include "core/fxcrt/cfx_bitstream.h"
-#include "third_party/base/containers/span.h"
+#include "core/fxcrt/compiler_specific.h"
+#include "core/fxcrt/span.h"
 
 int32_t GetData(const int32_t** data32, const uint8_t** data, size_t* size) {
-  const int32_t* ret = *data32;
-  ++(*data32);
-  *data += 4;
-  *size -= 4;
-  return *ret;
+  UNSAFE_TODO({
+    const int32_t* ret = *data32;
+    ++(*data32);
+    *data += 4;
+    *size -= 4;
+    return *ret;
+  });
 }
 
 class HintTableForFuzzing final : public CPDF_HintTables {
@@ -27,18 +30,23 @@ class HintTableForFuzzing final : public CPDF_HintTables {
                       int shared_hint_table_offset)
       : CPDF_HintTables(nullptr, pLinearized),
         shared_hint_table_offset_(shared_hint_table_offset) {}
-  ~HintTableForFuzzing() = default;
+  ~HintTableForFuzzing() override = default;
 
-  void Fuzz(const uint8_t* data, size_t size) {
-    if (shared_hint_table_offset_ <= 0)
+  // PRECONDITIONS: `data` must be valid for `size` bytes.
+  UNSAFE_BUFFER_USAGE void Fuzz(const uint8_t* data, size_t size) {
+    if (shared_hint_table_offset_ <= 0) {
       return;
+    }
 
-    if (size < static_cast<size_t>(shared_hint_table_offset_))
+    if (size < static_cast<size_t>(shared_hint_table_offset_)) {
       return;
+    }
 
-    CFX_BitStream bs(pdfium::make_span(data, size));
-    if (!ReadPageHintTable(&bs))
+    // SAFETY: required from caller, enforced by UNSAFE_BUFFER_USAGE.
+    CFX_BitStream bs(UNSAFE_BUFFERS(pdfium::span(data, size)));
+    if (!ReadPageHintTable(&bs)) {
       return;
+    }
     ReadSharedObjHintTable(&bs, shared_hint_table_offset_);
   }
 
@@ -56,8 +64,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   // Need 28 bytes for |linearized_dict|.
   // The header section of page offset hint table is 36 bytes.
   // The header section of shared object hint table is 24 bytes.
-  if (size < 28 + 36 + 24)
+  if (size < 28 + 36 + 24) {
     return 0;
+  }
 
   const int32_t* data32 = reinterpret_cast<const int32_t*>(data);
 
@@ -86,7 +95,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   {
     FakeLinearized linearized(linearized_dict.Get());
     HintTableForFuzzing hint_table(&linearized, shared_hint_table_offset);
-    hint_table.Fuzz(data, size);
+
+    // SAFETY: required across fuzzer API.
+    UNSAFE_BUFFERS(hint_table.Fuzz(data, size));
   }
   return 0;
 }

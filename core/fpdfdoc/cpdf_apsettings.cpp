@@ -12,31 +12,33 @@
 #include "core/fpdfapi/parser/cpdf_array.h"
 #include "core/fpdfapi/parser/cpdf_dictionary.h"
 #include "core/fpdfapi/parser/cpdf_stream.h"
-#include "core/fpdfdoc/cpdf_formcontrol.h"
+#include "core/fxcrt/to_underlying.h"
 
-CPDF_ApSettings::CPDF_ApSettings(RetainPtr<CPDF_Dictionary> pDict)
-    : m_pDict(std::move(pDict)) {}
+CPDF_ApSettings::CPDF_ApSettings(RetainPtr<CPDF_Dictionary> dict)
+    : dict_(std::move(dict)) {}
 
 CPDF_ApSettings::CPDF_ApSettings(const CPDF_ApSettings& that) = default;
 
 CPDF_ApSettings::~CPDF_ApSettings() = default;
 
-bool CPDF_ApSettings::HasMKEntry(const ByteString& csEntry) const {
-  return m_pDict && m_pDict->KeyExist(csEntry);
+bool CPDF_ApSettings::HasMKEntry(ByteStringView entry) const {
+  return dict_ && dict_->KeyExist(entry);
 }
 
 int CPDF_ApSettings::GetRotation() const {
-  return m_pDict ? m_pDict->GetIntegerFor("R") : 0;
+  return dict_ ? dict_->GetIntegerFor("R") : 0;
 }
 
 CFX_Color::TypeAndARGB CPDF_ApSettings::GetColorARGB(
-    const ByteString& csEntry) const {
-  if (!m_pDict)
+    ByteStringView entry) const {
+  if (!dict_) {
     return {CFX_Color::Type::kTransparent, 0};
+  }
 
-  RetainPtr<const CPDF_Array> pEntry = m_pDict->GetArrayFor(csEntry);
-  if (!pEntry)
+  RetainPtr<const CPDF_Array> pEntry = dict_->GetArrayFor(entry);
+  if (!pEntry) {
     return {CFX_Color::Type::kTransparent, 0};
+  }
 
   const size_t dwCount = pEntry->size();
   if (dwCount == 1) {
@@ -62,54 +64,60 @@ CFX_Color::TypeAndARGB CPDF_ApSettings::GetColorARGB(
   return {CFX_Color::Type::kTransparent, 0};
 }
 
-float CPDF_ApSettings::GetOriginalColorComponent(
-    int index,
-    const ByteString& csEntry) const {
-  if (!m_pDict)
+float CPDF_ApSettings::GetOriginalColorComponent(int index,
+                                                 ByteStringView entry) const {
+  if (!dict_) {
     return 0;
+  }
 
-  RetainPtr<const CPDF_Array> pEntry = m_pDict->GetArrayFor(csEntry);
+  RetainPtr<const CPDF_Array> pEntry = dict_->GetArrayFor(entry);
   return pEntry ? pEntry->GetFloatAt(index) : 0;
 }
 
-CFX_Color CPDF_ApSettings::GetOriginalColor(const ByteString& csEntry) const {
-  if (!m_pDict)
+CFX_Color CPDF_ApSettings::GetOriginalColor(ByteStringView entry) const {
+  if (!dict_) {
     return CFX_Color();
+  }
 
-  RetainPtr<const CPDF_Array> pEntry = m_pDict->GetArrayFor(csEntry);
-  if (!pEntry)
+  RetainPtr<const CPDF_Array> pEntry = dict_->GetArrayFor(entry);
+  if (!pEntry) {
     return CFX_Color();
+  }
 
   size_t dwCount = pEntry->size();
   if (dwCount == 1) {
-    return CFX_Color(CFX_Color::Type::kGray, pEntry->GetFloatAt(0));
+    return CFX_Color::MakeGray(pEntry->GetFloatAt(0));
   }
   if (dwCount == 3) {
-    return CFX_Color(CFX_Color::Type::kRGB, pEntry->GetFloatAt(0),
-                     pEntry->GetFloatAt(1), pEntry->GetFloatAt(2));
+    return CFX_Color::MakeRGB(pEntry->GetFloatAt(0), pEntry->GetFloatAt(1),
+                              pEntry->GetFloatAt(2));
   }
   if (dwCount == 4) {
-    return CFX_Color(CFX_Color::Type::kCMYK, pEntry->GetFloatAt(0),
-                     pEntry->GetFloatAt(1), pEntry->GetFloatAt(2),
-                     pEntry->GetFloatAt(3));
+    return CFX_Color::MakeCMYK(pEntry->GetFloatAt(0), pEntry->GetFloatAt(1),
+                               pEntry->GetFloatAt(2), pEntry->GetFloatAt(3));
   }
   return CFX_Color();
 }
 
-WideString CPDF_ApSettings::GetCaption(const ByteString& csEntry) const {
-  return m_pDict ? m_pDict->GetUnicodeTextFor(csEntry) : WideString();
+WideString CPDF_ApSettings::GetCaption(ByteStringView entry) const {
+  return dict_ ? dict_->GetUnicodeTextFor(entry) : WideString();
 }
 
-RetainPtr<CPDF_Stream> CPDF_ApSettings::GetIcon(
-    const ByteString& csEntry) const {
-  return m_pDict ? m_pDict->GetMutableStreamFor(csEntry) : nullptr;
+RetainPtr<CPDF_Stream> CPDF_ApSettings::GetIcon(ByteStringView entry) const {
+  return dict_ ? dict_->GetMutableStreamFor(entry) : nullptr;
 }
 
 CPDF_IconFit CPDF_ApSettings::GetIconFit() const {
-  return CPDF_IconFit(m_pDict ? m_pDict->GetDictFor("IF") : nullptr);
+  return CPDF_IconFit(dict_ ? dict_->GetDictFor("IF") : nullptr);
 }
 
-int CPDF_ApSettings::GetTextPosition() const {
-  return m_pDict ? m_pDict->GetIntegerFor("TP", TEXTPOS_CAPTION)
-                 : TEXTPOS_CAPTION;
+CPDF_ApSettings::TextPosition CPDF_ApSettings::GetTextPosition() const {
+  constexpr int kDefault = fxcrt::to_underlying(TextPosition::kDefaultValue);
+  constexpr int kMin = fxcrt::to_underlying(TextPosition::kMinValue);
+  constexpr int kMax = fxcrt::to_underlying(TextPosition::kMaxValue);
+  int value = dict_ ? dict_->GetIntegerFor("TP", kDefault) : kDefault;
+  if (value < kMin || value > kMax) {
+    value = kDefault;
+  }
+  return static_cast<TextPosition>(value);
 }
