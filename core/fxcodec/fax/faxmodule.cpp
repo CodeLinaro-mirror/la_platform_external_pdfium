@@ -131,21 +131,31 @@ void FaxFillBits(uint8_t* dest_buf, int columns, int startpos, int endpos) {
   if (startpos >= endpos)
     return;
 
-  int first_byte = startpos / 8;
-  int last_byte = (endpos - 1) / 8;
+  // All callers provide a row buffer of at least `columns` bits. Go through a
+  // span so that any out-of-bounds index CHECK()s instead of writing past the
+  // end of the buffer.
+  pdfium::span<uint8_t> dest_span =
+      pdfium::make_span(dest_buf, static_cast<size_t>((columns + 7) / 8));
+  const uint32_t first_byte = startpos / 8;
+  const uint32_t last_byte = (endpos - 1) / 8;
+  uint8_t& first_dest = dest_span[first_byte];
   if (first_byte == last_byte) {
     for (int i = startpos % 8; i <= (endpos - 1) % 8; ++i)
-      dest_buf[first_byte] -= 1 << (7 - i);
+      first_dest -= 1 << (7 - i);
     return;
   }
 
   for (int i = startpos % 8; i < 8; ++i)
-    dest_buf[first_byte] -= 1 << (7 - i);
+    first_dest -= 1 << (7 - i);
+  uint8_t& last_dest = dest_span[last_byte];
   for (int i = 0; i <= (endpos - 1) % 8; ++i)
-    dest_buf[last_byte] -= 1 << (7 - i);
+    last_dest -= 1 << (7 - i);
 
-  if (last_byte > first_byte + 1)
-    memset(dest_buf + first_byte + 1, 0, last_byte - first_byte - 1);
+  if (last_byte > first_byte + 1) {
+    pdfium::span<uint8_t> middle =
+        dest_span.subspan(first_byte + 1, last_byte - first_byte - 1);
+    std::fill(middle.begin(), middle.end(), 0);
+  }
 }
 
 inline bool NextBit(const uint8_t* src_buf, int* bitpos) {
@@ -457,7 +467,15 @@ void FaxGet1DLine(const uint8_t* src_buf,
         }
         return;
       }
+      // Since `run` is really 16-bits, it cannot cause `run_len` to overflow
+      // with the `columns` check below.
       run_len += run;
+      if (run_len > columns) {
+        // No legal 1-D run exceeds the row width, which is bound by
+        // `kFaxMaxImageDimension`.
+        return;
+      }
+
       if (run < 64)
         break;
     }
