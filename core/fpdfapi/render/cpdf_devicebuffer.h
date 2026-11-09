@@ -7,6 +7,7 @@
 #ifndef CORE_FPDFAPI_RENDER_CPDF_DEVICEBUFFER_H_
 #define CORE_FPDFAPI_RENDER_CPDF_DEVICEBUFFER_H_
 
+#include "build/build_config.h"
 #include "core/fxcrt/fx_coordinates.h"
 #include "core/fxcrt/retain_ptr.h"
 #include "core/fxcrt/unowned_ptr.h"
@@ -20,28 +21,30 @@ class CPDF_DeviceBuffer {
  public:
   static CFX_Matrix CalculateMatrix(CFX_RenderDevice* pDevice,
                                     const FX_RECT& rect,
-                                    int max_dpi,
-                                    bool scale);
+                                    int max_dpi);
 
-  CPDF_DeviceBuffer(CPDF_RenderContext* pContext,
+  CPDF_DeviceBuffer(CPDF_RenderContext* context,
                     CFX_RenderDevice* pDevice,
                     const FX_RECT& rect,
                     const CPDF_PageObject* pObj,
                     int max_dpi);
   ~CPDF_DeviceBuffer();
 
-  bool Initialize();
+  // On success, the returned bitmap will already have its buffer allocated.
+  // On failure, the returned result is null.
+  [[nodiscard]] RetainPtr<CFX_DIBitmap> Initialize();
   void OutputToDevice();
-  RetainPtr<CFX_DIBitmap> GetBitmap() const { return m_pBitmap; }
-  const CFX_Matrix& GetMatrix() const { return m_Matrix; }
+  const CFX_Matrix& GetMatrix() const { return matrix_; }
 
  private:
-  UnownedPtr<CFX_RenderDevice> const m_pDevice;
-  UnownedPtr<CPDF_RenderContext> const m_pContext;
-  UnownedPtr<const CPDF_PageObject> const m_pObject;
-  RetainPtr<CFX_DIBitmap> const m_pBitmap;
-  const FX_RECT m_Rect;
-  const CFX_Matrix m_Matrix;
+  UnownedPtr<CFX_RenderDevice> const device_;
+#if BUILDFLAG(IS_WIN)
+  UnownedPtr<CPDF_RenderContext> const context_;
+#endif
+  UnownedPtr<const CPDF_PageObject> const object_;
+  RetainPtr<CFX_DIBitmap> const bitmap_;
+  const FX_RECT rect_;
+  const CFX_Matrix matrix_;
 };
 
 #endif  // CORE_FPDFAPI_RENDER_CPDF_DEVICEBUFFER_H_

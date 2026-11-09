@@ -9,17 +9,18 @@
 
 #include <stdint.h>
 
+#include <array>
 #include <memory>
 #include <vector>
 
 #include "core/fpdfapi/parser/cpdf_stream.h"
+#include "core/fxcrt/bytestring_pool.h"
 #include "core/fxcrt/data_vector.h"
 #include "core/fxcrt/fx_types.h"
 #include "core/fxcrt/retain_ptr.h"
-#include "core/fxcrt/string_pool_template.h"
+#include "core/fxcrt/span.h"
 #include "core/fxcrt/unowned_ptr.h"
 #include "core/fxcrt/weak_ptr.h"
-#include "third_party/base/containers/span.h"
 
 class CPDF_Dictionary;
 class CPDF_IndirectObjectHolder;
@@ -37,6 +38,8 @@ class CPDF_SyntaxParser {
     bool is_number;
   };
 
+  static constexpr uint32_t kParserMaxRecursionDepth = 64;
+
   static std::unique_ptr<CPDF_SyntaxParser> CreateForTesting(
       RetainPtr<IFX_SeekableReadStream> pFileAccess,
       FX_FILESIZE HeaderOffset);
@@ -47,10 +50,10 @@ class CPDF_SyntaxParser {
   ~CPDF_SyntaxParser();
 
   void SetReadBufferSize(uint32_t read_buffer_size) {
-    m_ReadBufferSize = read_buffer_size;
+    read_buffer_size_ = read_buffer_size;
   }
 
-  FX_FILESIZE GetPos() const { return m_Pos; }
+  FX_FILESIZE GetPos() const { return pos_; }
   void SetPos(FX_FILESIZE pos);
 
   RetainPtr<CPDF_Object> GetObjectBody(CPDF_IndirectObjectHolder* pObjList);
@@ -74,17 +77,17 @@ class CPDF_SyntaxParser {
 
   // The document size may be smaller than the file size.
   // The syntax parser use position relative to document
-  // offset (|m_HeaderOffset|).
+  // offset (|header_offset_|).
   // The document size will be FileSize - "Header offset".
   // All offsets was readed from document, should not be great than document
   // size. Use it for checks instead of real file size.
   FX_FILESIZE GetDocumentSize() const;
 
   ByteString ReadString();
-  ByteString ReadHexString();
+  DataVector<uint8_t> ReadHexString();
 
   void SetTrailerEnds(std::vector<unsigned int>* trailer_ends) {
-    m_TrailerEnds = trailer_ends;
+    trailer_ends_ = trailer_ends;
   }
 
  private:
@@ -93,8 +96,7 @@ class CPDF_SyntaxParser {
   friend class CPDF_DataAvail;
   friend class cpdf_syntax_parser_ReadHexString_Test;
 
-  static constexpr int kParserMaxRecursionDepth = 64;
-  static int s_CurrentRecursionDepth;
+  static uint32_t s_CurrentRecursionDepth;
 
   bool ReadBlockAt(FX_FILESIZE read_pos);
   bool GetCharAtBackward(FX_FILESIZE pos, uint8_t* ch);
@@ -107,7 +109,7 @@ class CPDF_SyntaxParser {
   unsigned int ReadEOLMarkers(FX_FILESIZE pos);
   FX_FILESIZE FindWordPos(ByteStringView word);
   FX_FILESIZE FindStreamEndPos();
-  RetainPtr<CPDF_Stream> ReadStream(RetainPtr<CPDF_Dictionary> pDict);
+  RetainPtr<CPDF_Stream> ReadStream(RetainPtr<CPDF_Dictionary> dict);
 
   bool IsPositionRead(FX_FILESIZE pos) const;
 
@@ -115,22 +117,22 @@ class CPDF_SyntaxParser {
       CPDF_IndirectObjectHolder* pObjList,
       ParseType parse_type);
 
-  RetainPtr<CPDF_ReadValidator> m_pFileAccess;
+  RetainPtr<CPDF_ReadValidator> file_access_;
   // The syntax parser use position relative to header offset.
   // The header contains at file start, and can follow after some stuff. We
   // ignore this stuff.
-  const FX_FILESIZE m_HeaderOffset;
-  const FX_FILESIZE m_FileLen;
-  FX_FILESIZE m_Pos = 0;
-  WeakPtr<ByteStringPool> m_pPool;
-  DataVector<uint8_t> m_pFileBuf;
-  FX_FILESIZE m_BufOffset = 0;
-  uint32_t m_WordSize = 0;
-  uint8_t m_WordBuffer[257] = {};
-  uint32_t m_ReadBufferSize = CPDF_Stream::kFileBufSize;
+  const FX_FILESIZE header_offset_;
+  const FX_FILESIZE file_len_;
+  FX_FILESIZE pos_ = 0;
+  WeakPtr<ByteStringPool> pool_;
+  DataVector<uint8_t> file_buf_;
+  FX_FILESIZE buf_offset_ = 0;
+  uint32_t word_size_ = 0;
+  uint32_t read_buffer_size_ = CPDF_Stream::kFileBufSize;
+  std::array<uint8_t, 257> word_buffer_ = {};
 
   // The syntax parser records traversed trailer end byte offsets here.
-  UnownedPtr<std::vector<unsigned int>> m_TrailerEnds;
+  UnownedPtr<std::vector<unsigned int>> trailer_ends_;
 };
 
 #endif  // CORE_FPDFAPI_PARSER_CPDF_SYNTAX_PARSER_H_

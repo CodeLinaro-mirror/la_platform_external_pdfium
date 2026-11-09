@@ -24,17 +24,19 @@ import suppressor
 pdfium_root.add_source_directory_to_import_path(os.path.join('build', 'util'))
 from lib.results import result_sink, result_types
 
-
 # Arbitrary timestamp, expressed in seconds since the epoch, used to make sure
 # that tests that depend on the current time are stable. Happens to be the
 # timestamp of the first commit to repo, 2014/5/9 17:48:50.
-TEST_SEED_TIME = "1399672130"
+TEST_SEED_TIME = '1399672130'
+
+# Time zone used to make sure tests that depend on the current time are stable.
+TEST_DEFAULT_TIMEZONE = 'America/Los_Angeles'
 
 # List of test types that should run text tests instead of pixel tests.
 TEXT_TESTS = ['javascript']
 
 # Timeout (in seconds) for individual test commands.
-# TODO(crbug.com/pdfium/1967): array_buffer.in is slow under MSan, so need a
+# TODO(crbug.com/42270974): array_buffer.in is slow under MSan, so need a
 # very generous 5 minute timeout for now.
 TEST_TIMEOUT = timedelta(minutes=5).total_seconds()
 
@@ -55,7 +57,7 @@ class TestRunner:
 
   def IsSkiaGoldEnabled(self):
     return (self.options.run_skia_gold and
-            not self.per_process_config.test_type in TEXT_TESTS)
+            self.per_process_config.test_type not in TEXT_TESTS)
 
   def IsExecutionSuppressed(self, input_path):
     return self.per_process_state.test_suppressor.IsExecutionSuppressed(
@@ -194,6 +196,16 @@ class TestRunner:
         help='Sets whether to use the oneshot renderer.')
 
     parser.add_argument(
+        '--render-premultiplied',
+        action='store_true',
+        help='Sets whether to render using premultiplied alpha.')
+
+    parser.add_argument(
+        '--fontations',
+        action='store_true',
+        help='Sets whether to render using Fontations library.')
+
+    parser.add_argument(
         '--run-skia-gold',
         action='store_true',
         default=False,
@@ -302,6 +314,10 @@ class TestRunner:
       assert self.options.gold_output_dir
       # Clear out and create top level gold output directory before starting
       skia_gold.clear_gold_output_dir(self.options.gold_output_dir)
+
+    # TODO(crbug.com/461544934): Check timezone behavior on Windows.
+    if common.os_name() != 'win':
+      os.environ['TZ'] = TEST_DEFAULT_TIMEZONE
 
     with multiprocessing.Pool(
         processes=self.options.num_workers,
@@ -435,6 +451,7 @@ class _PerProcessConfig:
   enforce_expected_images: bool = False
   options: dict = None
   features: set = None
+  default_renderer: str = None
   rendering_option: str = None
 
   def NewFinder(self):
@@ -449,19 +466,20 @@ class _PerProcessConfig:
     self.features = set(output.decode('utf-8').strip().split(','))
 
     if 'SKIA' in self.features:
-      self.rendering_option = 'skia'
+      self.default_renderer = 'skia'
     else:
-      self.rendering_option = 'agg'
+      self.default_renderer = 'agg'
+    self.rendering_option = self.default_renderer
 
     if self.options.use_renderer == 'agg':
       self.rendering_option = 'agg'
     elif self.options.use_renderer == 'gdi':
       if 'GDI' not in self.features:
-        return 'pdfium_test does not support the GDI renderer'
+        return 'pdfium_test missing GDI renderer support'
       self.rendering_option = 'gdi'
     elif self.options.use_renderer == 'skia':
       if 'SKIA' not in self.features:
-        return 'pdfium_test does not support the Skia renderer'
+        return 'pdfium_test missing Skia renderer support'
       self.rendering_option = 'skia'
 
     return None
@@ -493,7 +511,8 @@ class _PerProcessState:
         self.options.disable_xfa, config.rendering_option)
     self.image_differ = pngdiffer.PNGDiffer(finder,
                                             self.options.reverse_byte_order,
-                                            config.rendering_option)
+                                            config.rendering_option,
+                                            config.default_renderer)
 
     self.process_name = multiprocessing.current_process().name
     self.skia_tester = None
@@ -690,7 +709,7 @@ class _TestCaseRunner:
     ])
 
   def _VerifyEmptyText(self, txt_path):
-    with open(txt_path, "rb") as txt_file:
+    with open(txt_path, 'rb') as txt_file:
       txt_data = txt_file.read()
 
     if txt_data:
@@ -701,7 +720,7 @@ class _TestCaseRunner:
 
     return self.test_case.NewResult(result_types.PASS)
 
-  # TODO(crbug.com/pdfium/1656): Remove when ready to fully switch over to
+  # TODO(crbug.com/42270661): Remove when ready to fully switch over to
   # Skia Gold
   def TestPixel(self):
     # Remove any existing generated images from previous runs.
@@ -715,8 +734,12 @@ class _TestCaseRunner:
         f'--time={TEST_SEED_TIME}'
     ]
 
-    if 'use_ahem' in self.source_dir or 'use_symbolneu' in self.source_dir:
-      cmd_to_run.append(f'--font-dir={_per_process_state.font_dir}')
+    if 'use_ahem' in self.source_dir:
+      font_path = os.path.join(_per_process_state.font_dir, 'ahem')
+      cmd_to_run.append(f'--font-dir={font_path}')
+    elif 'use_symbolneu' in self.source_dir:
+      font_path = os.path.join(_per_process_state.font_dir, 'symbolneu')
+      cmd_to_run.append(f'--font-dir={font_path}')
     else:
       cmd_to_run.append(f'--font-dir={_per_process_state.third_party_font_dir}')
       cmd_to_run.append('--croscore-font-names')
@@ -729,6 +752,12 @@ class _TestCaseRunner:
 
     if self.options.render_oneshot:
       cmd_to_run.append('--render-oneshot')
+
+    if self.options.render_premultiplied:
+      cmd_to_run.append('--render-premultiplied')
+
+    if self.options.fontations:
+      cmd_to_run.append('--fontations')
 
     if self.options.reverse_byte_order:
       cmd_to_run.append('--reverse-byte-order')

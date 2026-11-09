@@ -12,7 +12,7 @@
 #include <memory>
 
 #include "build/build_config.h"
-#include "third_party/base/containers/span.h"
+#include "core/fxcrt/span.h"
 
 #if BUILDFLAG(IS_WIN)
 #include "core/fxcrt/data_vector.h"
@@ -38,18 +38,18 @@ class FaxModule {
       int Columns,
       int Rows);
 
+  // `dest_buf` must be exactly `height` * `pitch` in size.
   // Return the ending bit position.
-  static int FaxG4Decode(const uint8_t* src_buf,
-                         uint32_t src_size,
-                         int starting_bitpos,
-                         int width,
-                         int height,
-                         int pitch,
-                         uint8_t* dest_buf);
+  static uint32_t FaxG4Decode(pdfium::span<const uint8_t> src_buf,
+                              uint32_t starting_bitpos,
+                              int width,
+                              int height,
+                              int pitch,
+                              pdfium::span<uint8_t> dest_buf);
 
 #if BUILDFLAG(IS_WIN)
   // `src` must have a BPP value of 1.
-  static DataVector<uint8_t> FaxEncode(RetainPtr<CFX_DIBBase> src);
+  static DataVector<uint8_t> FaxEncode(RetainPtr<const CFX_DIBBase> src);
 #endif  // BUILDFLAG(IS_WIN)
 
   FaxModule() = delete;

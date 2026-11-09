@@ -16,14 +16,14 @@
 #include "core/fpdfapi/parser/cpdf_dictionary.h"
 #include "core/fpdfapi/parser/cpdf_object.h"
 #include "core/fpdfapi/parser/cpdf_stream.h"
-#include "third_party/base/check.h"
+#include "core/fxcrt/check.h"
 
-CPDF_TilingPattern::CPDF_TilingPattern(CPDF_Document* pDoc,
+CPDF_TilingPattern::CPDF_TilingPattern(CPDF_Document* doc,
                                        RetainPtr<CPDF_Object> pPatternObj,
                                        const CFX_Matrix& parentMatrix)
-    : CPDF_Pattern(pDoc, std::move(pPatternObj), parentMatrix) {
+    : CPDF_Pattern(doc, std::move(pPatternObj), parentMatrix) {
   DCHECK(document());
-  m_bColored = pattern_obj()->GetDict()->GetIntegerFor("PaintType") == 1;
+  colored_ = pattern_obj()->GetDict()->GetIntegerFor("PaintType") == 1;
   SetPatternToFormMatrix();
 }
 
@@ -34,25 +34,26 @@ CPDF_TilingPattern* CPDF_TilingPattern::AsTilingPattern() {
 }
 
 std::unique_ptr<CPDF_Form> CPDF_TilingPattern::Load(CPDF_PageObject* pPageObj) {
-  RetainPtr<const CPDF_Dictionary> pDict = pattern_obj()->GetDict();
-  m_bColored = pDict->GetIntegerFor("PaintType") == 1;
-  m_XStep = fabsf(pDict->GetFloatFor("XStep"));
-  m_YStep = fabsf(pDict->GetFloatFor("YStep"));
+  RetainPtr<const CPDF_Dictionary> dict = pattern_obj()->GetDict();
+  colored_ = dict->GetIntegerFor("PaintType") == 1;
+  xstep_ = fabsf(dict->GetFloatFor("XStep"));
+  ystep_ = fabsf(dict->GetFloatFor("YStep"));
 
   RetainPtr<CPDF_Stream> pStream = ToStream(pattern_obj());
-  if (!pStream)
+  if (!pStream) {
     return nullptr;
+  }
 
   const CFX_Matrix& matrix = parent_matrix();
   auto form =
       std::make_unique<CPDF_Form>(document(), nullptr, std::move(pStream));
 
-  CPDF_AllStates allStates;
-  allStates.m_ColorState.Emplace();
-  allStates.m_GraphState.Emplace();
-  allStates.m_TextState.Emplace();
-  allStates.m_GeneralState = pPageObj->m_GeneralState;
-  form->ParseContent(&allStates, &matrix, nullptr);
-  m_BBox = pDict->GetRectFor("BBox");
+  CPDF_AllStates all_states;
+  all_states.mutable_color_state().Emplace();
+  all_states.mutable_graph_state().Emplace();
+  all_states.mutable_text_state().Emplace();
+  all_states.mutable_general_state() = pPageObj->general_state();
+  form->ParseContent(&all_states, &matrix, nullptr);
+  bbox_ = dict->GetRectFor("BBox");
   return form;
 }

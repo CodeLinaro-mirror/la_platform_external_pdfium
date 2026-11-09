@@ -35,12 +35,9 @@ CBC_DataMatrix::CBC_DataMatrix()
 CBC_DataMatrix::~CBC_DataMatrix() = default;
 
 bool CBC_DataMatrix::Encode(WideStringView contents) {
-  int32_t width;
-  int32_t height;
   auto* pWriter = GetDataMatrixWriter();
-  DataVector<uint8_t> data =
-      pWriter->Encode(WideString(contents), &width, &height);
-  return pWriter->RenderResult(data, width, height);
+  CBC_TwoDimWriter::EncodeResult result = pWriter->Encode(WideString(contents));
+  return pWriter->RenderResult(result);
 }
 
 bool CBC_DataMatrix::RenderDevice(CFX_RenderDevice* device,
@@ -54,5 +51,5 @@ BC_TYPE CBC_DataMatrix::GetType() {
 }
 
 CBC_DataMatrixWriter* CBC_DataMatrix::GetDataMatrixWriter() {
-  return static_cast<CBC_DataMatrixWriter*>(m_pBCWriter.get());
+  return static_cast<CBC_DataMatrixWriter*>(bc_writer_.get());
 }

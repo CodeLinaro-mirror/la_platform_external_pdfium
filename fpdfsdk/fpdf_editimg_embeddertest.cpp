@@ -11,69 +11,62 @@
 class PDFEditImgTest : public EmbedderTest {};
 
 TEST_F(PDFEditImgTest, InsertObjectWithInvalidPage) {
-  FPDF_DOCUMENT doc = FPDF_CreateNewDocument();
-  FPDF_PAGE page = FPDFPage_New(doc, 0, 100, 100);
-  EXPECT_EQ(0, FPDFPage_CountObjects(page));
+  ScopedFPDFDocument doc(FPDF_CreateNewDocument());
+  ScopedFPDFPage page(FPDFPage_New(doc.get(), 0, 100, 100));
+  EXPECT_EQ(0, FPDFPage_CountObjects(page.get()));
 
   FPDFPage_InsertObject(nullptr, nullptr);
-  EXPECT_EQ(0, FPDFPage_CountObjects(page));
+  EXPECT_EQ(0, FPDFPage_CountObjects(page.get()));
 
-  FPDFPage_InsertObject(page, nullptr);
-  EXPECT_EQ(0, FPDFPage_CountObjects(page));
+  FPDFPage_InsertObject(page.get(), nullptr);
+  EXPECT_EQ(0, FPDFPage_CountObjects(page.get()));
 
-  FPDF_PAGEOBJECT page_image = FPDFPageObj_NewImageObj(doc);
-  FPDFPage_InsertObject(nullptr, page_image);
-  EXPECT_EQ(0, FPDFPage_CountObjects(page));
-
-  FPDF_ClosePage(page);
-  FPDF_CloseDocument(doc);
+  FPDFPage_InsertObject(nullptr, FPDFPageObj_NewImageObj(doc.get()));
+  EXPECT_EQ(0, FPDFPage_CountObjects(page.get()));
 }
 
 TEST_F(PDFEditImgTest, NewImageObj) {
-  FPDF_DOCUMENT doc = FPDF_CreateNewDocument();
-  FPDF_PAGE page = FPDFPage_New(doc, 0, 100, 100);
-  EXPECT_EQ(0, FPDFPage_CountObjects(page));
+  ScopedFPDFDocument doc(FPDF_CreateNewDocument());
+  ScopedFPDFPage page(FPDFPage_New(doc.get(), 0, 100, 100));
+  EXPECT_EQ(0, FPDFPage_CountObjects(page.get()));
 
-  FPDF_PAGEOBJECT page_image = FPDFPageObj_NewImageObj(doc);
-  FPDFPage_InsertObject(page, page_image);
-  EXPECT_EQ(1, FPDFPage_CountObjects(page));
-  EXPECT_TRUE(FPDFPage_GenerateContent(page));
-
-  FPDF_ClosePage(page);
-  FPDF_CloseDocument(doc);
+  FPDFPage_InsertObject(page.get(), FPDFPageObj_NewImageObj(doc.get()));
+  EXPECT_EQ(1, FPDFPage_CountObjects(page.get()));
+  EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
 }
 
 TEST_F(PDFEditImgTest, NewImageObjGenerateContent) {
-  FPDF_DOCUMENT doc = FPDF_CreateNewDocument();
-  FPDF_PAGE page = FPDFPage_New(doc, 0, 100, 100);
-  EXPECT_EQ(0, FPDFPage_CountObjects(page));
+  ScopedFPDFDocument doc(FPDF_CreateNewDocument());
+  ScopedFPDFPage page(FPDFPage_New(doc.get(), 0, 100, 100));
+  EXPECT_EQ(0, FPDFPage_CountObjects(page.get()));
 
-  constexpr int kBitmapSize = 50;
-  FPDF_BITMAP bitmap = FPDFBitmap_Create(kBitmapSize, kBitmapSize, 0);
-  FPDFBitmap_FillRect(bitmap, 0, 0, kBitmapSize, kBitmapSize, 0x00000000);
-  EXPECT_EQ(kBitmapSize, FPDFBitmap_GetWidth(bitmap));
-  EXPECT_EQ(kBitmapSize, FPDFBitmap_GetHeight(bitmap));
+  static constexpr int kBitmapSize = 50;
+  ScopedFPDFBitmap bitmap(FPDFBitmap_Create(kBitmapSize, kBitmapSize, 0));
+  ASSERT_TRUE(FPDFBitmap_FillRect(bitmap.get(), 0, 0, kBitmapSize, kBitmapSize,
+                                  0x00000000));
+  EXPECT_EQ(kBitmapSize, FPDFBitmap_GetWidth(bitmap.get()));
+  EXPECT_EQ(kBitmapSize, FPDFBitmap_GetHeight(bitmap.get()));
 
-  FPDF_PAGEOBJECT page_image = FPDFPageObj_NewImageObj(doc);
-  ASSERT_TRUE(FPDFImageObj_SetBitmap(&page, 0, page_image, bitmap));
+  ScopedFPDFPageObject page_image(FPDFPageObj_NewImageObj(doc.get()));
+  FPDF_PAGE pages_array[] = {page.get()};
+  ASSERT_TRUE(
+      FPDFImageObj_SetBitmap(pages_array, 0, page_image.get(), bitmap.get()));
   static constexpr FS_MATRIX kScaleBitmapMatrix{kBitmapSize, 0, 0,
                                                 kBitmapSize, 0, 0};
-  ASSERT_TRUE(FPDFPageObj_SetMatrix(page_image, &kScaleBitmapMatrix));
-  FPDFPage_InsertObject(page, page_image);
-  EXPECT_EQ(1, FPDFPage_CountObjects(page));
-  EXPECT_TRUE(FPDFPage_GenerateContent(page));
-
-  FPDFBitmap_Destroy(bitmap);
-  FPDF_ClosePage(page);
-  FPDF_CloseDocument(doc);
+  ASSERT_TRUE(FPDFPageObj_SetMatrix(page_image.get(), &kScaleBitmapMatrix));
+  FPDFPage_InsertObject(page.get(), page_image.release());
+  EXPECT_EQ(1, FPDFPage_CountObjects(page.get()));
+  EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
 }
 
 TEST_F(PDFEditImgTest, NewImageObjLoadJpeg) {
-  ScopedFPDFDocument doc(FPDF_CreateNewDocument());
-  ScopedFPDFPage page(FPDFPage_New(doc.get(), 0, 200, 200));
+  CreateEmptyDocumentWithoutFormFillEnvironment();
+  static constexpr int kPageWidth = 200;
+  static constexpr int kPageHeight = 200;
+  ScopedFPDFPage page(FPDFPage_New(document(), 0, kPageWidth, kPageHeight));
   ASSERT_TRUE(page);
 
-  ScopedFPDFPageObject image(FPDFPageObj_NewImageObj(doc.get()));
+  ScopedFPDFPageObject image(FPDFPageObj_NewImageObj(document()));
   ASSERT_TRUE(image);
 
   FileAccessForTesting file_access("mona_lisa.jpg");
@@ -81,18 +74,35 @@ TEST_F(PDFEditImgTest, NewImageObjLoadJpeg) {
   EXPECT_TRUE(
       FPDFImageObj_LoadJpegFile(&temp_page, 1, image.get(), &file_access));
 
-  ScopedFPDFBitmap bitmap(FPDFImageObj_GetBitmap(image.get()));
-  EXPECT_TRUE(bitmap);
-  EXPECT_EQ(120, FPDFBitmap_GetWidth(bitmap.get()));
-  EXPECT_EQ(120, FPDFBitmap_GetHeight(bitmap.get()));
+  static constexpr int kImageWidth = 120;
+  static constexpr int kImageHeight = 120;
+  const char kImagePath[] = "mona_lisa_image";
+  const char kPagePath[] = "mona_lisa_page";
+  {
+    ScopedFPDFBitmap image_bitmap(FPDFImageObj_GetBitmap(image.get()));
+    CompareBitmap(image_bitmap.get(), kImagePath);
+  }
+
+  FPDFImageObj_SetMatrix(image.get(), kImageWidth, 0, 0, kImageHeight, 0, 0);
+  FPDFPage_InsertObject(page.get(), image.release());
+  FPDFPage_GenerateContent(page.get());
+  {
+    ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
+    CompareBitmap(page_bitmap.get(), kPagePath);
+  }
+
+  ASSERT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
+  VerifySavedDocument(kPagePath);
 }
 
 TEST_F(PDFEditImgTest, NewImageObjLoadJpegInline) {
-  ScopedFPDFDocument doc(FPDF_CreateNewDocument());
-  ScopedFPDFPage page(FPDFPage_New(doc.get(), 0, 200, 200));
+  CreateEmptyDocumentWithoutFormFillEnvironment();
+  static constexpr int kPageWidth = 200;
+  static constexpr int kPageHeight = 200;
+  ScopedFPDFPage page(FPDFPage_New(document(), 0, kPageWidth, kPageHeight));
   ASSERT_TRUE(page);
 
-  ScopedFPDFPageObject image(FPDFPageObj_NewImageObj(doc.get()));
+  ScopedFPDFPageObject image(FPDFPageObj_NewImageObj(document()));
   ASSERT_TRUE(image);
 
   FileAccessForTesting file_access("mona_lisa.jpg");
@@ -100,10 +110,25 @@ TEST_F(PDFEditImgTest, NewImageObjLoadJpegInline) {
   EXPECT_TRUE(FPDFImageObj_LoadJpegFileInline(&temp_page, 1, image.get(),
                                               &file_access));
 
-  ScopedFPDFBitmap bitmap(FPDFImageObj_GetBitmap(image.get()));
-  EXPECT_TRUE(bitmap);
-  EXPECT_EQ(120, FPDFBitmap_GetWidth(bitmap.get()));
-  EXPECT_EQ(120, FPDFBitmap_GetHeight(bitmap.get()));
+  static constexpr int kImageWidth = 120;
+  static constexpr int kImageHeight = 120;
+  const char kImagePath[] = "mona_lisa_image";
+  const char kPagePath[] = "mona_lisa_page";
+  {
+    ScopedFPDFBitmap image_bitmap(FPDFImageObj_GetBitmap(image.get()));
+    CompareBitmap(image_bitmap.get(), kImagePath);
+  }
+
+  FPDFImageObj_SetMatrix(image.get(), kImageWidth, 0, 0, kImageHeight, 0, 0);
+  FPDFPage_InsertObject(page.get(), image.release());
+  FPDFPage_GenerateContent(page.get());
+  {
+    ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
+    CompareBitmap(page_bitmap.get(), kPagePath);
+  }
+
+  ASSERT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
+  VerifySavedDocument(kPagePath);
 }
 
 TEST_F(PDFEditImgTest, SetBitmap) {
@@ -121,15 +146,15 @@ TEST_F(PDFEditImgTest, SetBitmap) {
 }
 
 TEST_F(PDFEditImgTest, GetSetImageMatrix) {
-  FPDF_DOCUMENT doc = FPDF_CreateNewDocument();
-  FPDF_PAGEOBJECT image = FPDFPageObj_NewImageObj(doc);
+  ScopedFPDFDocument doc(FPDF_CreateNewDocument());
+  ScopedFPDFPageObject image(FPDFPageObj_NewImageObj(doc.get()));
 
   FS_MATRIX matrix;
   EXPECT_FALSE(FPDFPageObj_GetMatrix(nullptr, nullptr));
   EXPECT_FALSE(FPDFPageObj_GetMatrix(nullptr, &matrix));
-  EXPECT_FALSE(FPDFPageObj_GetMatrix(image, nullptr));
+  EXPECT_FALSE(FPDFPageObj_GetMatrix(image.get(), nullptr));
 
-  EXPECT_TRUE(FPDFPageObj_GetMatrix(image, &matrix));
+  EXPECT_TRUE(FPDFPageObj_GetMatrix(image.get(), &matrix));
   EXPECT_FLOAT_EQ(1.0f, matrix.a);
   EXPECT_FLOAT_EQ(0.0f, matrix.b);
   EXPECT_FLOAT_EQ(0.0f, matrix.c);
@@ -138,15 +163,114 @@ TEST_F(PDFEditImgTest, GetSetImageMatrix) {
   EXPECT_FLOAT_EQ(0.0f, matrix.f);
 
   static constexpr FS_MATRIX kMatrix{1, 2, 3, 4, 5, 6};
-  EXPECT_TRUE(FPDFPageObj_SetMatrix(image, &kMatrix));
-  EXPECT_TRUE(FPDFPageObj_GetMatrix(image, &matrix));
+  EXPECT_TRUE(FPDFPageObj_SetMatrix(image.get(), &kMatrix));
+  EXPECT_TRUE(FPDFPageObj_GetMatrix(image.get(), &matrix));
   EXPECT_FLOAT_EQ(1.0f, matrix.a);
   EXPECT_FLOAT_EQ(2.0f, matrix.b);
   EXPECT_FLOAT_EQ(3.0f, matrix.c);
   EXPECT_FLOAT_EQ(4.0f, matrix.d);
   EXPECT_FLOAT_EQ(5.0f, matrix.e);
   EXPECT_FLOAT_EQ(6.0f, matrix.f);
+}
 
-  FPDFPageObj_Destroy(image);
-  FPDF_CloseDocument(doc);
+TEST_F(PDFEditImgTest, Bug2132) {
+  static constexpr char kImagePath[] = "bug_2132";
+
+  ASSERT_TRUE(OpenDocument("bug_2132.pdf"));
+  ScopedPage page = LoadScopedPage(0);
+  ASSERT_TRUE(page);
+
+  {
+    ScopedFPDFBitmap bitmap = RenderLoadedPage(page.get());
+    CompareBitmap(bitmap.get(), kImagePath);
+  }
+
+  FPDF_PAGEOBJECT image = FPDFPage_GetObject(page.get(), 0);
+  ASSERT_TRUE(image);
+  ASSERT_EQ(FPDF_PAGEOBJ_IMAGE, FPDFPageObj_GetType(image));
+
+  FS_MATRIX matrix;
+  ASSERT_TRUE(FPDFPageObj_GetMatrix(image, &matrix));
+  EXPECT_FLOAT_EQ(60.0f, matrix.a);
+  EXPECT_FLOAT_EQ(0.0f, matrix.b);
+  EXPECT_FLOAT_EQ(0.0f, matrix.c);
+  EXPECT_FLOAT_EQ(30.0f, matrix.d);
+  EXPECT_FLOAT_EQ(0.0f, matrix.e);
+  EXPECT_FLOAT_EQ(270.0f, matrix.f);
+
+  ASSERT_TRUE(FPDFPageObj_SetMatrix(image, &matrix));
+  {
+    ScopedFPDFBitmap bitmap = RenderLoadedPage(page.get());
+    CompareBitmap(bitmap.get(), kImagePath);
+  }
+
+  ASSERT_TRUE(FPDFPage_GenerateContent(page.get()));
+  ASSERT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
+
+  {
+    ScopedFPDFBitmap bitmap = RenderLoadedPage(page.get());
+    CompareBitmap(bitmap.get(), kImagePath);
+  }
+
+  VerifySavedDocument(kImagePath);
+}
+
+TEST_F(PDFEditImgTest, GetAndSetMatrixForFormWithImage) {
+  static constexpr char kImagePath[] = "form_object_with_image";
+
+  ASSERT_TRUE(OpenDocument("form_object_with_image.pdf"));
+  ScopedPage page = LoadScopedPage(0);
+  ASSERT_TRUE(page);
+
+  {
+    ScopedFPDFBitmap bitmap = RenderLoadedPage(page.get());
+    CompareBitmap(bitmap.get(), kImagePath);
+  }
+
+  FPDF_PAGEOBJECT form = FPDFPage_GetObject(page.get(), 0);
+  ASSERT_TRUE(form);
+  ASSERT_EQ(FPDF_PAGEOBJ_FORM, FPDFPageObj_GetType(form));
+
+  FS_MATRIX matrix;
+  ASSERT_TRUE(FPDFPageObj_GetMatrix(form, &matrix));
+  EXPECT_FLOAT_EQ(60.0f, matrix.a);
+  EXPECT_FLOAT_EQ(0.0f, matrix.b);
+  EXPECT_FLOAT_EQ(0.0f, matrix.c);
+  EXPECT_FLOAT_EQ(30.0f, matrix.d);
+  EXPECT_FLOAT_EQ(0.0f, matrix.e);
+  EXPECT_FLOAT_EQ(270.0f, matrix.f);
+
+  ASSERT_TRUE(FPDFPageObj_SetMatrix(form, &matrix));
+  {
+    ScopedFPDFBitmap bitmap = RenderLoadedPage(page.get());
+    CompareBitmap(bitmap.get(), kImagePath);
+  }
+
+  FPDF_PAGEOBJECT image = FPDFFormObj_GetObject(form, 0);
+  ASSERT_TRUE(image);
+  ASSERT_EQ(FPDF_PAGEOBJ_IMAGE, FPDFPageObj_GetType(image));
+
+  ASSERT_TRUE(FPDFPageObj_GetMatrix(image, &matrix));
+  EXPECT_FLOAT_EQ(1.0f, matrix.a);
+  EXPECT_FLOAT_EQ(0.0f, matrix.b);
+  EXPECT_FLOAT_EQ(0.0f, matrix.c);
+  EXPECT_FLOAT_EQ(1.0f, matrix.d);
+  EXPECT_FLOAT_EQ(1.0f, matrix.e);
+  EXPECT_FLOAT_EQ(0.0f, matrix.f);
+
+  ASSERT_TRUE(FPDFPageObj_SetMatrix(image, &matrix));
+  {
+    ScopedFPDFBitmap bitmap = RenderLoadedPage(page.get());
+    CompareBitmap(bitmap.get(), kImagePath);
+  }
+
+  ASSERT_TRUE(FPDFPage_GenerateContent(page.get()));
+  ASSERT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
+
+  {
+    ScopedFPDFBitmap bitmap = RenderLoadedPage(page.get());
+    CompareBitmap(bitmap.get(), kImagePath);
+  }
+
+  VerifySavedDocument(kImagePath);
 }

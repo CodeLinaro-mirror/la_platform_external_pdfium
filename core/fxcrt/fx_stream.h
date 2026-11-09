@@ -13,7 +13,7 @@
 #include "core/fxcrt/bytestring.h"
 #include "core/fxcrt/fx_types.h"
 #include "core/fxcrt/retain_ptr.h"
-#include "third_party/base/containers/span.h"
+#include "core/fxcrt/span.h"
 
 class IFX_WriteStream {
  public:
@@ -45,32 +45,19 @@ class IFX_RetainableWriteStream : virtual public Retainable,
 class IFX_SeekableWriteStream : virtual public IFX_StreamWithSize,
                                 public IFX_RetainableWriteStream {
  public:
-  // IFX_WriteStream:
-  bool WriteBlock(pdfium::span<const uint8_t> buffer) override;
-
   virtual bool Flush() = 0;
-  virtual bool WriteBlockAtOffset(pdfium::span<const uint8_t> data,
-                                  FX_FILESIZE offset) = 0;
 };
 
 class IFX_SeekableReadStream : virtual public Retainable,
                                virtual public IFX_StreamWithSize {
  public:
-  static RetainPtr<IFX_SeekableReadStream> CreateFromFilename(
-      const char* filename);
-
   virtual bool IsEOF();
   virtual FX_FILESIZE GetPosition();
-  [[nodiscard]] virtual size_t ReadBlock(pdfium::span<uint8_t> buffer);
   [[nodiscard]] virtual bool ReadBlockAtOffset(pdfium::span<uint8_t> buffer,
                                                FX_FILESIZE offset) = 0;
 };
 
 class IFX_SeekableStream : public IFX_SeekableReadStream,
-                           public IFX_SeekableWriteStream {
- public:
-  // IFX_SeekableWriteStream:
-  bool WriteBlock(pdfium::span<const uint8_t> buffer) override;
-};
+                           public IFX_SeekableWriteStream {};
 
 #endif  // CORE_FXCRT_FX_STREAM_H_

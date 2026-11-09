@@ -7,22 +7,23 @@
 #include <stdint.h>
 
 #include "core/fxcrt/data_vector.h"
+#include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
-class CBC_QRCodeWriterTest : public testing::Test {
+using ::testing::ElementsAreArray;
+
+class CBCQRCodeWriterTest : public testing::Test {
  public:
-  CBC_QRCodeWriterTest() = default;
-  ~CBC_QRCodeWriterTest() override = default;
+  CBCQRCodeWriterTest() = default;
+  ~CBCQRCodeWriterTest() override = default;
 
   // testing::Test:
   void SetUp() override { BC_Library_Init(); }
   void TearDown() override { BC_Library_Destroy(); }
 };
 
-TEST_F(CBC_QRCodeWriterTest, Encode) {
+TEST_F(CBCQRCodeWriterTest, Encode) {
   CBC_QRCodeWriter writer;
-  int32_t width;
-  int32_t height;
 
   {
     static constexpr int kExpectedDimension = 21;
@@ -51,12 +52,10 @@ TEST_F(CBC_QRCodeWriterTest, Encode) {
         1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 0, 1, 0, 1, 1, 1, 0, 1, 1, 1, 1
     };
     // clang-format on
-    DataVector<uint8_t> data = writer.Encode(L"", 0, &width, &height);
-    ASSERT_EQ(std::size(kExpectedData), data.size());
-    ASSERT_EQ(kExpectedDimension, width);
-    ASSERT_EQ(kExpectedDimension, height);
-    for (size_t i = 0; i < std::size(kExpectedData); ++i)
-      EXPECT_EQ(kExpectedData[i], data[i]) << i;
+    CBC_TwoDimWriter::EncodeResult result = writer.Encode(L"", 0);
+    ASSERT_EQ(kExpectedDimension, result.width);
+    ASSERT_EQ(kExpectedDimension, result.height);
+    EXPECT_THAT(result.code, ElementsAreArray(kExpectedData));
   }
   {
     static constexpr int kExpectedDimension = 21;
@@ -85,12 +84,10 @@ TEST_F(CBC_QRCodeWriterTest, Encode) {
         1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 0, 1, 0, 1, 1, 1, 0, 1, 1, 1, 1
     };
     // clang-format on
-    DataVector<uint8_t> data = writer.Encode(L"", 1, &width, &height);
-    ASSERT_EQ(std::size(kExpectedData), data.size());
-    ASSERT_EQ(kExpectedDimension, width);
-    ASSERT_EQ(kExpectedDimension, height);
-    for (size_t i = 0; i < std::size(kExpectedData); ++i)
-      EXPECT_EQ(kExpectedData[i], data[i]) << i;
+    CBC_TwoDimWriter::EncodeResult result = writer.Encode(L"", 1);
+    ASSERT_EQ(kExpectedDimension, result.width);
+    ASSERT_EQ(kExpectedDimension, result.height);
+    EXPECT_THAT(result.code, ElementsAreArray(kExpectedData));
   }
   {
     static constexpr int kExpectedDimension = 21;
@@ -119,12 +116,10 @@ TEST_F(CBC_QRCodeWriterTest, Encode) {
         1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0
     };
     // clang-format on
-    DataVector<uint8_t> data = writer.Encode(L"", 2, &width, &height);
-    ASSERT_EQ(std::size(kExpectedData), data.size());
-    ASSERT_EQ(kExpectedDimension, width);
-    ASSERT_EQ(kExpectedDimension, height);
-    for (size_t i = 0; i < std::size(kExpectedData); ++i)
-      EXPECT_EQ(kExpectedData[i], data[i]) << i;
+    CBC_TwoDimWriter::EncodeResult result = writer.Encode(L"", 2);
+    ASSERT_EQ(kExpectedDimension, result.width);
+    ASSERT_EQ(kExpectedDimension, result.height);
+    EXPECT_THAT(result.code, ElementsAreArray(kExpectedData));
   }
   {
     static constexpr int kExpectedDimension = 21;
@@ -153,12 +148,10 @@ TEST_F(CBC_QRCodeWriterTest, Encode) {
         1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 1, 1, 0
     };
     // clang-format on
-    DataVector<uint8_t> data = writer.Encode(L"", 3, &width, &height);
-    ASSERT_EQ(std::size(kExpectedData), data.size());
-    ASSERT_EQ(kExpectedDimension, width);
-    ASSERT_EQ(kExpectedDimension, height);
-    for (size_t i = 0; i < std::size(kExpectedData); ++i)
-      EXPECT_EQ(kExpectedData[i], data[i]) << i;
+    CBC_TwoDimWriter::EncodeResult result = writer.Encode(L"", 3);
+    ASSERT_EQ(kExpectedDimension, result.width);
+    ASSERT_EQ(kExpectedDimension, result.height);
+    EXPECT_THAT(result.code, ElementsAreArray(kExpectedData));
   }
   {
     static constexpr int kExpectedDimension = 21;
@@ -187,13 +180,10 @@ TEST_F(CBC_QRCodeWriterTest, Encode) {
         1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 0, 0, 1, 0, 1, 1, 0, 1, 0, 1, 0
     };
     // clang-format on
-    DataVector<uint8_t> data =
-        writer.Encode(L"hello world", 0, &width, &height);
-    ASSERT_EQ(std::size(kExpectedData), data.size());
-    ASSERT_EQ(kExpectedDimension, width);
-    ASSERT_EQ(kExpectedDimension, height);
-    for (size_t i = 0; i < std::size(kExpectedData); ++i)
-      EXPECT_EQ(kExpectedData[i], data[i]) << i;
+    CBC_TwoDimWriter::EncodeResult result = writer.Encode(L"hello world", 0);
+    ASSERT_EQ(kExpectedDimension, result.width);
+    ASSERT_EQ(kExpectedDimension, result.height);
+    EXPECT_THAT(result.code, ElementsAreArray(kExpectedData));
   }
   {
     static constexpr int kExpectedDimension = 21;
@@ -222,13 +212,10 @@ TEST_F(CBC_QRCodeWriterTest, Encode) {
         1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 0, 1, 1, 1, 0, 0, 1, 0, 0
     };
     // clang-format on
-    DataVector<uint8_t> data =
-        writer.Encode(L"hello world", 1, &width, &height);
-    ASSERT_EQ(std::size(kExpectedData), data.size());
-    ASSERT_EQ(kExpectedDimension, width);
-    ASSERT_EQ(kExpectedDimension, height);
-    for (size_t i = 0; i < std::size(kExpectedData); ++i)
-      EXPECT_EQ(kExpectedData[i], data[i]) << i;
+    CBC_TwoDimWriter::EncodeResult result = writer.Encode(L"hello world", 1);
+    ASSERT_EQ(kExpectedDimension, result.width);
+    ASSERT_EQ(kExpectedDimension, result.height);
+    EXPECT_THAT(result.code, ElementsAreArray(kExpectedData));
   }
   {
     static constexpr int kExpectedDimension = 25;
@@ -260,13 +247,10 @@ TEST_F(CBC_QRCodeWriterTest, Encode) {
         0, 0, 0, 0, 0, 1, 0, 1, 0, 1, 0, 1, 1, 1, 1, 0, 1, 1, 0, 0, 0, 0, 0, 0,
         1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 0, 1, 1, 1, 0, 1,
         1};
-    DataVector<uint8_t> data =
-        writer.Encode(L"hello world", 2, &width, &height);
-    ASSERT_EQ(std::size(kExpectedData), data.size());
-    ASSERT_EQ(kExpectedDimension, width);
-    ASSERT_EQ(kExpectedDimension, height);
-    for (size_t i = 0; i < std::size(kExpectedData); ++i)
-      EXPECT_EQ(kExpectedData[i], data[i]) << i;
+    CBC_TwoDimWriter::EncodeResult result = writer.Encode(L"hello world", 2);
+    ASSERT_EQ(kExpectedDimension, result.width);
+    ASSERT_EQ(kExpectedDimension, result.height);
+    EXPECT_THAT(result.code, ElementsAreArray(kExpectedData));
   }
   {
     static constexpr int kExpectedDimension = 25;
@@ -298,12 +282,9 @@ TEST_F(CBC_QRCodeWriterTest, Encode) {
         0, 0, 0, 0, 0, 1, 0, 0, 1, 1, 1, 0, 0, 1, 1, 0, 1, 0, 1, 1, 0, 0, 0, 1,
         1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 1, 0, 0, 1, 0, 1, 0, 0, 1, 0, 0, 1, 1,
         1};
-    DataVector<uint8_t> data =
-        writer.Encode(L"hello world", 3, &width, &height);
-    ASSERT_EQ(std::size(kExpectedData), data.size());
-    ASSERT_EQ(kExpectedDimension, width);
-    ASSERT_EQ(kExpectedDimension, height);
-    for (size_t i = 0; i < std::size(kExpectedData); ++i)
-      EXPECT_EQ(kExpectedData[i], data[i]) << i;
+    CBC_TwoDimWriter::EncodeResult result = writer.Encode(L"hello world", 3);
+    ASSERT_EQ(kExpectedDimension, result.width);
+    ASSERT_EQ(kExpectedDimension, result.height);
+    EXPECT_THAT(result.code, ElementsAreArray(kExpectedData));
   }
 }

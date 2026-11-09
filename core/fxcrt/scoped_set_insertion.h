@@ -8,9 +8,9 @@
 #include <set>
 #include <utility>
 
+#include "core/fxcrt/check.h"
 #include "core/fxcrt/fx_memory.h"
 #include "core/fxcrt/unowned_ptr.h"
-#include "third_party/base/check.h"
 
 namespace fxcrt {
 
@@ -33,6 +33,9 @@ class ScopedSetInsertion {
   UnownedPtr<std::set<T>> const set_;
   const std::pair<typename std::set<T>::iterator, bool> insert_results_;
 };
+
+template <typename T>
+ScopedSetInsertion(std::set<T>*, const T&) -> ScopedSetInsertion<T>;
 
 }  // namespace fxcrt
 

@@ -6,8 +6,11 @@
 
 #include "core/fpdfapi/render/cpdf_rendertiling.h"
 
+#include <cmath>
 #include <limits>
 #include <memory>
+#include <optional>
+#include <utility>
 
 #include "core/fpdfapi/page/cpdf_form.h"
 #include "core/fpdfapi/page/cpdf_pageimagecache.h"
@@ -17,13 +20,14 @@
 #include "core/fpdfapi/render/cpdf_renderoptions.h"
 #include "core/fpdfapi/render/cpdf_renderstatus.h"
 #include "core/fxcrt/fx_safe_types.h"
-#include "core/fxge/cfx_defaultrenderdevice.h"
+#include "core/fxcrt/span_util.h"
+#include "core/fxge/cfx_renderdevice.h"
 #include "core/fxge/dib/cfx_dibitmap.h"
 
 namespace {
 
 RetainPtr<CFX_DIBitmap> DrawPatternBitmap(
-    CPDF_Document* pDoc,
+    CPDF_Document* doc,
     CPDF_PageImageCache* pCache,
     CPDF_TilingPattern* pPattern,
     CPDF_Form* pPatternForm,
@@ -32,14 +36,19 @@ RetainPtr<CFX_DIBitmap> DrawPatternBitmap(
     int height,
     const CPDF_RenderOptions::Options& draw_options) {
   auto pBitmap = pdfium::MakeRetain<CFX_DIBitmap>();
+  // TODO(crbug.com/42271020): Consider adding support for
+  // `FXDIB_Format::kBgraPremul`
   if (!pBitmap->Create(width, height,
-                       pPattern->colored() ? FXDIB_Format::kArgb
+                       pPattern->colored() ? FXDIB_Format::kBgra
                                            : FXDIB_Format::k8bppMask)) {
     return nullptr;
   }
-  CFX_DefaultRenderDevice bitmap_device;
-  bitmap_device.AttachWithBackdropAndGroupKnockout(
-      pBitmap, /*pBackdropBitmap=*/nullptr, /*bGroupKnockout=*/true);
+  std::unique_ptr<CFX_RenderDevice> bitmap_device =
+      CFX_RenderDevice::CreateForBitmapWithBackdropAndGroupKnockout(
+          pBitmap, /*backdrop_bitmap=*/nullptr, /*group_knockout=*/true);
+  if (!bitmap_device) {
+    return nullptr;
+  }
   CFX_FloatRect cell_bbox =
       pPattern->pattern_to_form().TransformRect(pPattern->bbox());
   cell_bbox = mtObject2Device.TransformRect(cell_bbox);
@@ -49,21 +58,25 @@ RetainPtr<CFX_DIBitmap> DrawPatternBitmap(
 
   CFX_Matrix mtPattern2Bitmap = mtObject2Device * mtAdjust;
   CPDF_RenderOptions options;
-  if (!pPattern->colored())
+  if (!pPattern->colored()) {
     options.SetColorMode(CPDF_RenderOptions::kAlpha);
+  }
 
   options.GetOptions() = draw_options;
   options.GetOptions().bForceHalftone = true;
 
-  CPDF_RenderContext context(pDoc, nullptr, pCache);
+  CPDF_RenderContext context(doc, nullptr, pCache);
   context.AppendLayer(pPatternForm, mtPattern2Bitmap);
-  context.Render(&bitmap_device, nullptr, &options, nullptr);
+  context.Render(bitmap_device.get(), nullptr, &options, nullptr);
 
-#if defined(_SKIA_SUPPORT_)
-  if (CFX_DefaultRenderDevice::SkiaIsDefaultRenderer())
-    pBitmap->UnPreMultiply();
-#endif  // defined(_SKIA_SUPPORT_)
   return pBitmap;
+}
+
+std::optional<int> CheckedFloatToInt(float value) {
+  if (!pdfium::IsValueInRangeForNumericType<int>(value)) {
+    return std::nullopt;
+  }
+  return static_cast<int>(value);
 }
 
 }  // namespace
@@ -86,41 +99,67 @@ RetainPtr<CFX_DIBitmap> CPDF_RenderTiling::Draw(
   float ceil_width = std::ceil(cell_bbox.Width());
 
   // Validate the float will fit into the int when the conversion is done.
-  if (!pdfium::base::IsValueInRangeForNumericType<int>(ceil_height) ||
-      !pdfium::base::IsValueInRangeForNumericType<int>(ceil_width)) {
+  if (!pdfium::IsValueInRangeForNumericType<int>(ceil_height) ||
+      !pdfium::IsValueInRangeForNumericType<int>(ceil_width)) {
     return nullptr;
   }
 
   int width = static_cast<int>(ceil_width);
   int height = static_cast<int>(ceil_height);
-  if (width <= 0)
+  if (width <= 0) {
     width = 1;
-  if (height <= 0)
+  }
+  if (height <= 0) {
     height = 1;
+  }
+
+  const float x_step = pPattern->x_step();
+  const float y_step = pPattern->y_step();
+  if (!std::isfinite(x_step) || !std::isfinite(y_step) || x_step == 0.0f ||
+      y_step == 0.0f) {
+    return nullptr;
+  }
 
   CFX_FloatRect clip_box_p =
       mtPattern2Device.GetInverse().TransformRect(CFX_FloatRect(clip_box));
-  int min_col = static_cast<int>(
-      ceil((clip_box_p.left - pPattern->bbox().right) / pPattern->x_step()));
-  int max_col = static_cast<int>(
-      floor((clip_box_p.right - pPattern->bbox().left) / pPattern->x_step()));
-  int min_row = static_cast<int>(
-      ceil((clip_box_p.bottom - pPattern->bbox().top) / pPattern->y_step()));
-  int max_row = static_cast<int>(
-      floor((clip_box_p.top - pPattern->bbox().bottom) / pPattern->y_step()));
+  std::optional<int> maybe_min_col = CheckedFloatToInt(
+      std::ceil((clip_box_p.left - pPattern->bbox().right) / x_step));
+  std::optional<int> maybe_max_col = CheckedFloatToInt(
+      std::floor((clip_box_p.right - pPattern->bbox().left) / x_step));
+  std::optional<int> maybe_min_row = CheckedFloatToInt(
+      std::ceil((clip_box_p.bottom - pPattern->bbox().top) / y_step));
+  std::optional<int> maybe_max_row = CheckedFloatToInt(
+      std::floor((clip_box_p.top - pPattern->bbox().bottom) / y_step));
+  if (!maybe_min_col.has_value() || !maybe_max_col.has_value() ||
+      !maybe_min_row.has_value() || !maybe_max_row.has_value()) {
+    return nullptr;
+  }
+
+  int min_col = maybe_min_col.value();
+  int max_col = maybe_max_col.value();
+  int min_row = maybe_min_row.value();
+  int max_row = maybe_max_row.value();
 
   // Make sure we can fit the needed width * height into an int.
-  if (height > std::numeric_limits<int>::max() / width)
+  if (height > std::numeric_limits<int>::max() / width) {
     return nullptr;
+  }
 
   CFX_RenderDevice* pDevice = pRenderStatus->GetRenderDevice();
-  CPDF_RenderContext* pContext = pRenderStatus->GetContext();
+  CPDF_RenderContext* context = pRenderStatus->GetContext();
   const CPDF_RenderOptions& options = pRenderStatus->GetRenderOptions();
   if (width > clip_box.Width() || height > clip_box.Height() ||
       width * height > clip_box.Width() * clip_box.Height()) {
     std::unique_ptr<CPDF_GraphicStates> pStates;
-    if (!pPattern->colored())
-      pStates = CPDF_RenderStatus::CloneObjStates(pPageObj, bStroke);
+    if (!pPattern->colored()) {
+      pStates = CPDF_RenderStatus::CloneObjStates(&pPageObj->graphic_states(),
+                                                  bStroke);
+    } else if (pPageObj->AsPath()) {
+      pStates = std::make_unique<CPDF_GraphicStates>();
+      pStates->SetDefaultStates();
+      pStates->mutable_general_state().SetFillAlpha(
+          pPageObj->general_state().GetFillAlpha());
+    }
 
     RetainPtr<const CPDF_Dictionary> pFormResource =
         pPatternForm->GetDict()->GetDictFor("Resources");
@@ -132,7 +171,7 @@ RetainPtr<CFX_DIBitmap> CPDF_RenderTiling::Draw(
         matrix.Translate(original.x - mtPattern2Device.e,
                          original.y - mtPattern2Device.f);
         CFX_RenderDevice::StateRestorer restorer2(pDevice);
-        CPDF_RenderStatus status(pContext, pDevice);
+        CPDF_RenderStatus status(context, pDevice);
         status.SetOptions(options);
         status.SetTransparency(pPatternForm->GetTransparency());
         status.SetFormResource(pFormResource);
@@ -153,47 +192,54 @@ RetainPtr<CFX_DIBitmap> CPDF_RenderTiling::Draw(
     int orig_x = FXSYS_roundf(mtPattern2Device.e);
     int orig_y = FXSYS_roundf(mtPattern2Device.f);
     min_col = (clip_box.left - orig_x) / width;
-    if (clip_box.left < orig_x)
+    if (clip_box.left < orig_x) {
       min_col--;
+    }
 
     max_col = (clip_box.right - orig_x) / width;
-    if (clip_box.right <= orig_x)
+    if (clip_box.right <= orig_x) {
       max_col--;
+    }
 
     min_row = (clip_box.top - orig_y) / height;
-    if (clip_box.top < orig_y)
+    if (clip_box.top < orig_y) {
       min_row--;
+    }
 
     max_row = (clip_box.bottom - orig_y) / height;
-    if (clip_box.bottom <= orig_y)
+    if (clip_box.bottom <= orig_y) {
       max_row--;
+    }
   }
   float left_offset = cell_bbox.left - mtPattern2Device.e;
   float top_offset = cell_bbox.bottom - mtPattern2Device.f;
   RetainPtr<CFX_DIBitmap> pPatternBitmap;
   if (width * height < 16) {
     RetainPtr<CFX_DIBitmap> pEnlargedBitmap = DrawPatternBitmap(
-        pContext->GetDocument(), pContext->GetPageCache(), pPattern,
-        pPatternForm, mtObj2Device, 8, 8, options.GetOptions());
+        context->GetDocument(), context->GetPageCache(), pPattern, pPatternForm,
+        mtObj2Device, 8, 8, options.GetOptions());
     pPatternBitmap = pEnlargedBitmap->StretchTo(
         width, height, FXDIB_ResampleOptions(), nullptr);
   } else {
     pPatternBitmap = DrawPatternBitmap(
-        pContext->GetDocument(), pContext->GetPageCache(), pPattern,
-        pPatternForm, mtObj2Device, width, height, options.GetOptions());
+        context->GetDocument(), context->GetPageCache(), pPattern, pPatternForm,
+        mtObj2Device, width, height, options.GetOptions());
   }
-  if (!pPatternBitmap)
+  if (!pPatternBitmap) {
     return nullptr;
+  }
 
-  if (options.ColorModeIs(CPDF_RenderOptions::kGray))
-    pPatternBitmap->ConvertColorScale(0, 0xffffff);
+  if (options.ColorModeIs(CPDF_RenderOptions::kGray)) {
+    pPatternBitmap->ConvertColorScale(/*is_white_on_black=*/false);
+  }
 
   FX_ARGB fill_argb = pRenderStatus->GetFillArgb(pPageObj);
   int clip_width = clip_box.right - clip_box.left;
   int clip_height = clip_box.bottom - clip_box.top;
   auto pScreen = pdfium::MakeRetain<CFX_DIBitmap>();
-  if (!pScreen->Create(clip_width, clip_height, FXDIB_Format::kArgb))
+  if (!pScreen->Create(clip_width, clip_height, FXDIB_Format::kBgra)) {
     return nullptr;
+  }
 
   pdfium::span<const uint8_t> src_buf = pPatternBitmap->GetBuffer();
   for (int col = min_col; col <= max_col; col++) {
@@ -214,8 +260,9 @@ RetainPtr<CFX_DIBitmap> CPDF_RenderTiling::Draw(
 
         safeStartX -= clip_box.left;
         safeStartY -= clip_box.top;
-        if (!safeStartX.IsValid() || !safeStartY.IsValid())
+        if (!safeStartX.IsValid() || !safeStartY.IsValid()) {
           return nullptr;
+        }
 
         start_x = safeStartX.ValueOrDie();
         start_y = safeStartY.ValueOrDie();
@@ -225,11 +272,13 @@ RetainPtr<CFX_DIBitmap> CPDF_RenderTiling::Draw(
             start_y >= clip_box.Height()) {
           continue;
         }
-        uint32_t* dest_buf = reinterpret_cast<uint32_t*>(
-            pScreen->GetWritableScanline(start_y).subspan(start_x * 4).data());
+        uint32_t* dest_buf = fxcrt::reinterpret_span<uint32_t>(
+                                 pScreen->GetWritableScanline(start_y))
+                                 .subspan(static_cast<size_t>(start_x))
+                                 .data();
         if (pPattern->colored()) {
-          const auto* src_buf32 =
-              reinterpret_cast<const uint32_t*>(src_buf.data());
+          const uint32_t* src_buf32 =
+              fxcrt::reinterpret_span<const uint32_t>(src_buf).data();
           *dest_buf = *src_buf32;
         } else {
           *dest_buf = (*(src_buf.data()) << 24) | (fill_argb & 0xffffff);
@@ -237,12 +286,11 @@ RetainPtr<CFX_DIBitmap> CPDF_RenderTiling::Draw(
       } else {
         if (pPattern->colored()) {
           pScreen->CompositeBitmap(start_x, start_y, width, height,
-                                   pPatternBitmap, 0, 0, BlendMode::kNormal,
-                                   nullptr, false);
+                                   pPatternBitmap, 0, 0, BlendMode::kNormal);
         } else {
           pScreen->CompositeMask(start_x, start_y, width, height,
                                  pPatternBitmap, fill_argb, 0, 0,
-                                 BlendMode::kNormal, nullptr, false);
+                                 BlendMode::kNormal);
         }
       }
     }

@@ -4,17 +4,20 @@
 
 #include "core/fxge/win32/cfx_psrenderer.h"
 
+#include <optional>
+#include <utility>
+
 #include "core/fxcrt/bytestring.h"
 #include "core/fxcrt/data_vector.h"
 #include "core/fxcrt/fx_coordinates.h"
 #include "core/fxcrt/fx_stream.h"
 #include "core/fxcrt/retain_ptr.h"
+#include "core/fxcrt/span.h"
+#include "core/fxge/cfx_gemodule.h"
 #include "core/fxge/dib/cfx_dibitmap.h"
 #include "core/fxge/dib/fx_dib.h"
 #include "core/fxge/win32/cfx_psfonttracker.h"
 #include "testing/gtest/include/gtest/gtest.h"
-#include "third_party/abseil-cpp/absl/types/optional.h"
-#include "third_party/base/containers/span.h"
 
 namespace {
 
@@ -41,12 +44,12 @@ class TestWriteStream final : public IFX_RetainableWriteStream {
 }  // namespace
 
 TEST(PSRendererTest, GenerateType42SfntData) {
-  absl::optional<ByteString> result;
+  std::optional<ByteString> result;
 
   result = CFX_PSRenderer::GenerateType42SfntDataForTesting("empty", {});
   EXPECT_FALSE(result.has_value());
 
-  constexpr uint8_t kOddByteCountTestData[] = {0, 32, 55};
+  static constexpr uint8_t kOddByteCountTestData[] = {0, 32, 55};
   static constexpr char kExpectedOddByteCountResult[] = R"(/odd_sfnts [
 <
 002037
@@ -56,10 +59,10 @@ TEST(PSRendererTest, GenerateType42SfntData) {
   result = CFX_PSRenderer::GenerateType42SfntDataForTesting(
       "odd", kOddByteCountTestData);
   ASSERT_TRUE(result.has_value());
-  EXPECT_STREQ(kExpectedOddByteCountResult, result.value().c_str());
+  EXPECT_EQ(kExpectedOddByteCountResult, result.value());
 
   // Requires padding.
-  constexpr uint8_t kEvenByteCountTestData[] = {0, 32, 66, 77};
+  static constexpr uint8_t kEvenByteCountTestData[] = {0, 32, 66, 77};
   static constexpr char kExpectedEvenByteCountResult[] = R"(/even_sfnts [
 <
 0020424D00
@@ -69,7 +72,7 @@ TEST(PSRendererTest, GenerateType42SfntData) {
   result = CFX_PSRenderer::GenerateType42SfntDataForTesting(
       "even", kEvenByteCountTestData);
   ASSERT_TRUE(result.has_value());
-  EXPECT_STREQ(kExpectedEvenByteCountResult, result.value().c_str());
+  EXPECT_EQ(kExpectedEvenByteCountResult, result.value());
 }
 
 TEST(PSRendererTest, GenerateType42FontDictionary) {
@@ -111,7 +114,7 @@ FontName currentdict end definefont pop
   result = CFX_PSRenderer::GenerateType42FontDictionaryForTesting(
       "1descendant", FX_RECT(1, 2, 3, 4), /*num_glyphs=*/3,
       /*glyphs_per_descendant_font=*/3);
-  EXPECT_STREQ(kExpected1DescendantFontResult, result.c_str());
+  EXPECT_EQ(kExpected1DescendantFontResult, result);
 
   static constexpr char kExpected2DescendantFontResult[] = R"(8 dict begin
 /FontType 42 def
@@ -168,7 +171,7 @@ FontName currentdict end definefont pop
   result = CFX_PSRenderer::GenerateType42FontDictionaryForTesting(
       "2descendant", FX_RECT(12, -5, 34, 199), /*num_glyphs=*/5,
       /*glyphs_per_descendant_font=*/3);
-  EXPECT_STREQ(kExpected2DescendantFontResult, result.c_str());
+  EXPECT_EQ(kExpected2DescendantFontResult, result);
 }
 
 TEST(PSRendererTest, DrawDIBits) {
@@ -192,8 +195,8 @@ restore
   auto output_stream = pdfium::MakeRetain<TestWriteStream>();
 
   {
-    constexpr int kWidth = 10;
-    constexpr int kHeight = 2;
+    static constexpr int kWidth = 10;
+    static constexpr int kHeight = 2;
     CFX_PSFontTracker font_tracker;
     const EncoderIface encoder_interface{&FakeA85Encode, nullptr, nullptr,
                                          nullptr, nullptr};
@@ -204,10 +207,10 @@ restore
     auto bitmap = pdfium::MakeRetain<CFX_DIBitmap>();
     bool result = bitmap->Create(kWidth, kHeight, FXDIB_Format::k1bppRgb);
     ASSERT_TRUE(result);
-    ASSERT_TRUE(renderer.DrawDIBits(bitmap, /*color=*/0, CFX_Matrix(),
-                                    FXDIB_ResampleOptions()));
+    ASSERT_TRUE(renderer.DrawDIBits(std::move(bitmap), /*color=*/0,
+                                    CFX_Matrix(), FXDIB_ResampleOptions()));
   }
 
-  ByteString output(output_stream->GetSpan());
-  EXPECT_STREQ(output.c_str(), kExpectedOutput);
+  auto output = ByteString(ByteStringView(output_stream->GetSpan()));
+  EXPECT_EQ(output, kExpectedOutput);
 }
