@@ -7,10 +7,12 @@
 #ifndef CORE_FPDFAPI_PAGE_CPDF_TEXTSTATE_H_
 #define CORE_FPDFAPI_PAGE_CPDF_TEXTSTATE_H_
 
+#include <array>
+
 #include "core/fxcrt/retain_ptr.h"
 #include "core/fxcrt/shared_copy_on_write.h"
+#include "core/fxcrt/span.h"
 #include "core/fxcrt/unowned_ptr.h"
-#include "third_party/base/containers/span.h"
 
 class CPDF_Document;
 class CPDF_Font;
@@ -32,18 +34,20 @@ enum class TextRenderingMode {
 class CPDF_TextState {
  public:
   CPDF_TextState();
+  CPDF_TextState(const CPDF_TextState& that);
+  CPDF_TextState& operator=(const CPDF_TextState& that);
   ~CPDF_TextState();
 
   void Emplace();
 
   RetainPtr<CPDF_Font> GetFont() const;
-  void SetFont(RetainPtr<CPDF_Font> pFont);
+  void SetFont(RetainPtr<CPDF_Font> font);
 
   float GetFontSize() const;
   void SetFontSize(float size);
 
-  pdfium::span<const float> GetMatrix() const;
-  pdfium::span<float> GetMutableMatrix();
+  pdfium::span<const float, 4> GetMatrix() const;
+  pdfium::span<float, 4> GetMutableMatrix();
 
   float GetCharSpace() const;
   void SetCharSpace(float sp);
@@ -56,8 +60,8 @@ class CPDF_TextState {
   TextRenderingMode GetTextMode() const;
   void SetTextMode(TextRenderingMode mode);
 
-  pdfium::span<const float> GetCTM() const;
-  pdfium::span<float> GetMutableCTM();
+  pdfium::span<const float, 4> GetCTM() const;
+  pdfium::span<float, 4> GetMutableCTM();
 
  private:
   class TextData final : public Retainable {
@@ -66,18 +70,18 @@ class CPDF_TextState {
 
     RetainPtr<TextData> Clone() const;
 
-    void SetFont(RetainPtr<CPDF_Font> pFont);
+    void SetFont(RetainPtr<CPDF_Font> font);
     float GetFontSizeV() const;
     float GetFontSizeH() const;
 
-    RetainPtr<CPDF_Font> m_pFont;
-    UnownedPtr<const CPDF_Document> m_pDocument;
-    float m_FontSize = 1.0f;
-    float m_CharSpace = 0.0f;
-    float m_WordSpace = 0.0f;
-    TextRenderingMode m_TextMode = TextRenderingMode::MODE_FILL;
-    float m_Matrix[4] = {1.0f, 0.0f, 0.0f, 1.0f};
-    float m_CTM[4] = {1.0f, 0.0f, 0.0f, 1.0f};
+    RetainPtr<CPDF_Font> font_;
+    UnownedPtr<const CPDF_Document> document_;
+    float font_size_ = 1.0f;
+    float char_space_ = 0.0f;
+    float word_space_ = 0.0f;
+    TextRenderingMode text_rendering_mode_ = TextRenderingMode::MODE_FILL;
+    std::array<float, 4> matrix_ = {1.0f, 0.0f, 0.0f, 1.0f};
+    std::array<float, 4> ctm_ = {1.0f, 0.0f, 0.0f, 1.0f};
 
    private:
     TextData();
@@ -85,7 +89,7 @@ class CPDF_TextState {
     ~TextData() override;
   };
 
-  SharedCopyOnWrite<TextData> m_Ref;
+  SharedCopyOnWrite<TextData> ref_;
 };
 
 bool SetTextRenderingModeFromInt(int iMode, TextRenderingMode* mode);

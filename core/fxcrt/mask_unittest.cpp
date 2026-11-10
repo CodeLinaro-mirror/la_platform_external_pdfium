@@ -32,7 +32,7 @@ static_assert(sizeof(Mask<Privilege>) == sizeof(Privilege),
               "Mask size must be the same as enum");
 
 TEST(Mask, Empty) {
-  constexpr Mask<Privilege> privs;
+  static constexpr Mask<Privilege> privs;
   EXPECT_EQ(0u, privs.UncheckedValue());
   EXPECT_FALSE(privs & Privilege::kPriv1);
   EXPECT_FALSE(privs & Privilege::kPriv4);
@@ -150,6 +150,12 @@ TEST(Mask, OrEqualsAndAndEquals) {
 }
 
 TEST(Mask, Clear) {
+  Mask<Privilege> source = kAllMask;
+  source.Clear();
+  EXPECT_EQ(0u, source.UncheckedValue());
+}
+
+TEST(Mask, ClearSpecificBits) {
   Mask<Privilege> source = kAllMask;
   source.Clear({Privilege::kPriv1, Privilege::kPriv4});
   EXPECT_EQ(250u, source.UncheckedValue());

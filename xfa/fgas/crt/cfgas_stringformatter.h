@@ -9,8 +9,10 @@
 
 #include <vector>
 
+#include "core/fxcrt/mask.h"
+#include "core/fxcrt/raw_span.h"
+#include "core/fxcrt/span.h"
 #include "core/fxcrt/widestring.h"
-#include "third_party/base/containers/span.h"
 #include "xfa/fgas/crt/locale_iface.h"
 
 class CFX_DateTime;
@@ -73,18 +75,27 @@ class CFGAS_StringFormatter {
   bool FormatNull(WideString* wsOutput) const;
 
  private:
+  enum class NumStyle : uint32_t {
+    kPercent = 0x01,
+    kExponent = 0x02,
+    kDotVorv = 0x04,
+  };
+
   WideString GetTextFormat(WideStringView wsCategory) const;
   LocaleIface* GetNumericFormat(LocaleMgrIface* pLocaleMgr,
                                 size_t* iDotIndex,
-                                uint32_t* dwStyle,
+                                Mask<NumStyle>* dwStyle,
                                 WideString* wsPurgePattern) const;
   DateTimeType GetDateTimeFormat(LocaleMgrIface* pLocaleMgr,
                                  LocaleIface** pLocale,
                                  WideString* wsDatePattern,
                                  WideString* wsTimePattern) const;
 
-  const WideString m_wsPattern;                   // keep pattern string alive.
-  const pdfium::span<const wchar_t> m_spPattern;  // span into |m_wsPattern|.
+  // keep pattern string alive.
+  const WideString pattern_;
+
+  // span into `pattern_`.
+  const pdfium::raw_span<const wchar_t> pattern_span_;
 };
 
 #endif  // XFA_FGAS_CRT_CFGAS_STRINGFORMATTER_H_

@@ -25,24 +25,25 @@ std::string Walk(RetainPtr<CPDF_Object> object) {
   std::ostringstream result;
   CPDF_ObjectWalker walker(std::move(object));
   while (RetainPtr<const CPDF_Object> obj = walker.GetNext()) {
-    if (obj->IsDictionary())
+    if (obj->IsDictionary()) {
       result << " Dict";
-    else if (obj->IsArray())
+    } else if (obj->IsArray()) {
       result << " Arr";
-    else if (obj->IsString())
+    } else if (obj->IsString()) {
       result << " Str";
-    else if (obj->IsBoolean())
+    } else if (obj->IsBoolean()) {
       result << " Bool";
-    else if (obj->IsStream())
+    } else if (obj->IsStream()) {
       result << " Stream";
-    else if (obj->IsReference())
+    } else if (obj->IsReference()) {
       result << " Ref";
-    else if (obj->IsNumber())
+    } else if (obj->IsNumber()) {
       result << " Num";
-    else if (obj->IsNull())
+    } else if (obj->IsNull()) {
       result << " Null";
-    else
+    } else {
       result << " Unknown";
+    }
   }
   std::string result_str = result.str();
   if (!result_str.empty()) {
@@ -59,31 +60,43 @@ TEST(ObjectWalkerTest, Simple) {
   EXPECT_EQ(Walk(pdfium::MakeRetain<CPDF_Array>()), "Arr");
   EXPECT_EQ(Walk(pdfium::MakeRetain<CPDF_String>()), "Str");
   EXPECT_EQ(Walk(pdfium::MakeRetain<CPDF_Boolean>()), "Bool");
-  EXPECT_EQ(Walk(pdfium::MakeRetain<CPDF_Stream>()), "Stream");
+  EXPECT_EQ(Walk(pdfium::MakeRetain<CPDF_Stream>(
+                pdfium::MakeRetain<CPDF_Dictionary>())),
+            "Stream Dict Num");
   EXPECT_EQ(Walk(pdfium::MakeRetain<CPDF_Reference>(nullptr, 0)), "Ref");
 }
 
 TEST(ObjectWalkerTest, CombinedObject) {
+  CPDF_IndirectObjectHolder holder;
   auto dict = pdfium::MakeRetain<CPDF_Dictionary>();
   dict->SetFor("1", pdfium::MakeRetain<CPDF_String>());
   dict->SetFor("2", pdfium::MakeRetain<CPDF_Boolean>());
   auto array = pdfium::MakeRetain<CPDF_Array>();
   array->Append(pdfium::MakeRetain<CPDF_Reference>(nullptr, 0));
   array->Append(pdfium::MakeRetain<CPDF_Null>());
+  auto stream =
+      holder.NewIndirect<CPDF_Stream>(pdfium::MakeRetain<CPDF_Dictionary>());
+  ASSERT_TRUE(stream);
+  const uint32_t stream_object_number = stream->GetObjNum();
+  ASSERT_GT(stream_object_number, 0u);
   array->Append(
-      pdfium::MakeRetain<CPDF_Stream>(pdfium::MakeRetain<CPDF_Dictionary>()));
+      pdfium::MakeRetain<CPDF_Reference>(&holder, stream_object_number));
   dict->SetFor("3", std::move(array));
-  // The last number for stream length.
-  EXPECT_EQ(Walk(dict), "Dict Str Bool Arr Ref Null Stream Dict Num");
+  EXPECT_EQ(Walk(dict), "Dict Str Bool Arr Ref Null Ref");
 }
 
 TEST(ObjectWalkerTest, GetParent) {
+  CPDF_IndirectObjectHolder holder;
   auto level_4 = pdfium::MakeRetain<CPDF_Number>(0);
   auto level_3 = pdfium::MakeRetain<CPDF_Dictionary>();
   level_3->SetFor("Length", std::move(level_4));
-  auto level_2 = pdfium::MakeRetain<CPDF_Stream>(std::move(level_3));
+  auto level_2 = holder.NewIndirect<CPDF_Stream>(std::move(level_3));
+  ASSERT_TRUE(level_2);
+  const uint32_t level_2_object_number = level_2->GetObjNum();
+  ASSERT_GT(level_2_object_number, 0u);
   auto level_1 = pdfium::MakeRetain<CPDF_Array>();
-  level_1->Append(std::move(level_2));
+  level_1->Append(
+      pdfium::MakeRetain<CPDF_Reference>(&holder, level_2_object_number));
   auto level_0 = pdfium::MakeRetain<CPDF_Dictionary>();
   level_0->SetFor("Array", std::move(level_1));
 
@@ -114,8 +127,9 @@ TEST(ObjectWalkerTest, SkipWalkIntoCurrentObject) {
       // skip other array except root.
       walker.SkipWalkIntoCurrentObject();
     }
-    if (!obj->IsArray())
+    if (!obj->IsArray()) {
       ++non_array_objects;
+    }
   }
   // 2 objects from child array should be skipped.
   EXPECT_EQ(2, non_array_objects);
@@ -137,7 +151,7 @@ TEST(ObjectWalkerTest, DictionaryKey) {
     }
     // Test that, dictionary key is correct.
     EXPECT_EQ(walker.GetParent()->AsDictionary()->GetObjectFor(
-                  walker.dictionary_key()),
+                  walker.dictionary_key().AsStringView()),
               obj);
   }
 }

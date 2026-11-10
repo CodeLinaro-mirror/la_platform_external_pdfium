@@ -8,10 +8,11 @@
 #define CORE_FXCRT_CFX_READ_ONLY_SPAN_STREAM_H_
 
 #include "core/fxcrt/fx_stream.h"
+#include "core/fxcrt/raw_span.h"
 #include "core/fxcrt/retain_ptr.h"
-#include "third_party/base/containers/span.h"
+#include "core/fxcrt/span.h"
 
-class CFX_ReadOnlySpanStream final : public IFX_SeekableReadStream {
+class CFX_ReadOnlySpanStream : public IFX_SeekableReadStream {
  public:
   CONSTRUCT_VIA_MAKE_RETAIN;
 
@@ -20,11 +21,13 @@ class CFX_ReadOnlySpanStream final : public IFX_SeekableReadStream {
   bool ReadBlockAtOffset(pdfium::span<uint8_t> buffer,
                          FX_FILESIZE offset) override;
 
- private:
+  pdfium::span<const uint8_t> span() const { return span_; }
+
+ protected:
   explicit CFX_ReadOnlySpanStream(pdfium::span<const uint8_t> span);
   ~CFX_ReadOnlySpanStream() override;
 
-  const pdfium::span<const uint8_t> span_;
+  pdfium::raw_span<const uint8_t> span_;
 };
 
 #endif  // CORE_FXCRT_CFX_READ_ONLY_SPAN_STREAM_H_

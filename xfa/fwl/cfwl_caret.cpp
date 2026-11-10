@@ -13,11 +13,11 @@
 #include "xfa/fwl/cfwl_themebackground.h"
 #include "xfa/fwl/ifwl_themeprovider.h"
 
+namespace pdfium {
+
 namespace {
 
 const uint32_t kBlinkPeriodMs = 600;
-
-constexpr int kStateHighlight = (1 << 0);
 
 }  // namespace
 
@@ -25,10 +25,15 @@ CFWL_Caret::CFWL_Caret(CFWL_App* app,
                        const Properties& properties,
                        CFWL_Widget* pOuter)
     : CFWL_Widget(app, properties, pOuter) {
-  SetStates(kStateHighlight);
+  SetStates({WidgetState::kCaretHighlight});
 }
 
 CFWL_Caret::~CFWL_Caret() = default;
+
+void CFWL_Caret::PreFinalize() {
+  timer_.reset();
+  CFWL_Widget::PreFinalize();
+}
 
 FWL_Type CFWL_Caret::GetClassID() const {
   return FWL_Type::Caret;
@@ -38,34 +43,36 @@ void CFWL_Caret::Update() {}
 
 void CFWL_Caret::DrawWidget(CFGAS_GEGraphics* pGraphics,
                             const CFX_Matrix& matrix) {
-  if (!pGraphics)
+  if (!pGraphics) {
     return;
+  }
 
   DrawCaretBK(pGraphics, matrix);
 }
 
 void CFWL_Caret::ShowCaret() {
-  m_pTimer = std::make_unique<CFX_Timer>(GetFWLApp()->GetTimerHandler(), this,
-                                         kBlinkPeriodMs);
-  RemoveStates(FWL_STATE_WGT_Invisible);
-  SetStates(kStateHighlight);
+  timer_ = std::make_unique<CFX_Timer>(GetFWLApp()->GetTimerHandler(), this,
+                                       kBlinkPeriodMs);
+  ClearStates(WidgetState::kInvisible);
+  SetStates({WidgetState::kCaretHighlight});
 }
 
 void CFWL_Caret::HideCaret() {
-  m_pTimer.reset();
-  SetStates(FWL_STATE_WGT_Invisible);
+  timer_.reset();
+  SetStates(WidgetState::kInvisible);
 }
 
 void CFWL_Caret::DrawCaretBK(CFGAS_GEGraphics* pGraphics,
                              const CFX_Matrix& mtMatrix) {
-  if (!(m_Properties.m_dwStates & kStateHighlight))
+  if (!(properties_.states_ & WidgetState::kCaretHighlight)) {
     return;
+  }
 
   CFWL_ThemeBackground param(CFWL_ThemePart::Part::kBackground, this,
                              pGraphics);
-  param.m_PartRect = CFX_RectF(0, 0, GetWidgetRect().Size());
-  param.m_dwStates = CFWL_PartState::kHightLight;
-  param.m_matrix = mtMatrix;
+  param.part_rect_ = CFX_RectF(0, 0, GetWidgetRect().Size());
+  param.states_ = CFWL_PartState::kHightLight;
+  param.matrix_ = mtMatrix;
   GetThemeProvider()->DrawBackground(param);
 }
 
@@ -77,11 +84,14 @@ void CFWL_Caret::OnDrawWidget(CFGAS_GEGraphics* pGraphics,
 }
 
 void CFWL_Caret::OnTimerFired() {
-  if (!(GetStates() & kStateHighlight))
-    SetStates(kStateHighlight);
-  else
-    RemoveStates(kStateHighlight);
+  if (!(GetStates() & WidgetState::kCaretHighlight)) {
+    SetStates({WidgetState::kCaretHighlight});
+  } else {
+    ClearStates(WidgetState::kCaretHighlight);
+  }
 
   CFX_RectF rt = GetWidgetRect();
   RepaintRect(CFX_RectF(0, 0, rt.width + 1, rt.height));
 }
+
+}  // namespace pdfium

@@ -42,27 +42,17 @@ if (pdf_enable_v8) {
       "pdf_cfx_barcode_fuzzer",
       "pdf_codec_jpeg_fuzzer",
       "pdf_css_fuzzer",
+      "pdf_codec_bmp_fuzzer",
+      "pdf_codec_gif_fuzzer",
+      "pdf_codec_png_fuzzer",
+      "pdf_codec_tiff_fuzzer",
       "pdf_formcalc_context_fuzzer",
       "pdf_formcalc_fuzzer",
       "pdf_formcalc_translate_fuzzer",
+      "pdf_lzw_fuzzer",
       "pdfium_xfa_fuzzer",
       "pdfium_xfa_lpm_fuzzer",
     ]
-    if (pdf_enable_xfa_bmp) {
-      fuzzer_list += [ "pdf_codec_bmp_fuzzer" ]
-    }
-    if (pdf_enable_xfa_gif) {
-      fuzzer_list += [
-        "pdf_codec_gif_fuzzer",
-        "pdf_lzw_fuzzer",
-      ]
-    }
-    if (pdf_enable_xfa_png) {
-      fuzzer_list += [ "pdf_codec_png_fuzzer" ]
-    }
-    if (pdf_enable_xfa_tiff) {
-      fuzzer_list += [ "pdf_codec_tiff_fuzzer" ]
-    }
   }
 }
 if (is_clang) {
@@ -128,9 +118,11 @@ source_set("fuzzer_init_public") {
   testonly = true
   sources = [ "pdf_fuzzer_init_public.cc" ]
   include_dirs = [ "../.." ]
+  configs += [ "../../:pdfium_core_config" ]
   deps = [
     ":fuzzer_utils",
     "../../:pdfium_public_headers",
+    "../../core/fxcrt",
     "../../fpdfsdk",
   ]
   if (pdf_enable_v8) {
@@ -145,6 +137,10 @@ source_set("fuzzer_init_public") {
       deps += [ ":fuzzer_xfa_process_state" ]
     }
   }
+
+  # TODO(crbug.com/40031409): Fix code that adds exit-time destructors and
+  # enable the diagnostic by removing this line.
+  configs += [ "//build/config/compiler:no_exit_time_destructors" ]
 }
 
 if (is_component_build) {
@@ -169,8 +165,8 @@ source_set("fuzzer_helper") {
   configs += [ ":fuzzer_config" ]
   deps = [
     "../../:pdfium_public_headers",
+    "../../core/fxcrt",
     "../../fpdfsdk",
-    "../../third_party:pdfium_base",
   ]
 }
 
@@ -303,42 +299,33 @@ if (pdf_enable_v8) {
       ]
     }
 
-    if (pdf_enable_xfa_bmp) {
-      pdfium_fuzzer("pdf_codec_bmp_fuzzer") {
-        sources = [
-          "pdf_codec_bmp_fuzzer.cc",
-          "xfa_codec_fuzzer.h",
-        ]
-        deps = [
-          "../../core/fxcodec",
-          "../../core/fxcrt",
-          "../../core/fxge",
-          "../../third_party:pdfium_base",
-        ]
-      }
+    pdfium_fuzzer("pdf_codec_bmp_fuzzer") {
+      sources = [
+        "pdf_codec_bmp_fuzzer.cc",
+        "xfa_codec_fuzzer.h",
+      ]
+      deps = [
+        "../../core/fxcodec",
+        "../../core/fxcrt",
+        "../../core/fxge",
+      ]
     }
 
-    if (pdf_enable_xfa_gif) {
-      pdfium_fuzzer("pdf_codec_gif_fuzzer") {
-        sources = [
-          "pdf_codec_gif_fuzzer.cc",
-          "xfa_codec_fuzzer.h",
-        ]
-        deps = [
-          "../../core/fxcodec",
-          "../../core/fxcrt",
-          "../../core/fxge",
-          "../../third_party:pdfium_base",
-        ]
-      }
+    pdfium_fuzzer("pdf_codec_gif_fuzzer") {
+      sources = [
+        "pdf_codec_gif_fuzzer.cc",
+        "xfa_codec_fuzzer.h",
+      ]
+      deps = [
+        "../../core/fxcodec",
+        "../../core/fxcrt",
+        "../../core/fxge",
+      ]
+    }
 
-      pdfium_fuzzer("pdf_lzw_fuzzer") {
-        sources = [ "pdf_lzw_fuzzer.cc" ]
-        deps = [
-          "../../core/fxcodec",
-          "../../third_party:pdfium_base",
-        ]
-      }
+    pdfium_fuzzer("pdf_lzw_fuzzer") {
+      sources = [ "pdf_lzw_fuzzer.cc" ]
+      deps = [ "../../core/fxcodec" ]
     }
 
     pdfium_fuzzer("pdf_codec_jpeg_fuzzer") {
@@ -350,38 +337,31 @@ if (pdf_enable_v8) {
         "../../core/fxcodec",
         "../../core/fxcrt",
         "../../core/fxge",
-        "../../third_party:pdfium_base",
       ]
     }
 
-    if (pdf_enable_xfa_png) {
-      pdfium_fuzzer("pdf_codec_png_fuzzer") {
-        sources = [
-          "pdf_codec_png_fuzzer.cc",
-          "xfa_codec_fuzzer.h",
-        ]
-        deps = [
-          "../../core/fxcodec",
-          "../../core/fxcrt",
-          "../../core/fxge",
-          "../../third_party:pdfium_base",
-        ]
-      }
+    pdfium_fuzzer("pdf_codec_png_fuzzer") {
+      sources = [
+        "pdf_codec_png_fuzzer.cc",
+        "xfa_codec_fuzzer.h",
+      ]
+      deps = [
+        "../../core/fxcodec",
+        "../../core/fxcrt",
+        "../../core/fxge",
+      ]
     }
 
-    if (pdf_enable_xfa_tiff) {
-      pdfium_fuzzer("pdf_codec_tiff_fuzzer") {
-        sources = [
-          "pdf_codec_tiff_fuzzer.cc",
-          "xfa_codec_fuzzer.h",
-        ]
-        deps = [
-          "../../core/fxcodec",
-          "../../core/fxcrt",
-          "../../core/fxge",
-          "../../third_party:pdfium_base",
-        ]
-      }
+    pdfium_fuzzer("pdf_codec_tiff_fuzzer") {
+      sources = [
+        "pdf_codec_tiff_fuzzer.cc",
+        "xfa_codec_fuzzer.h",
+      ]
+      deps = [
+        "../../core/fxcodec",
+        "../../core/fxcrt",
+        "../../core/fxge",
+      ]
     }
 
     pdfium_fuzzer("pdf_css_fuzzer") {
@@ -467,7 +447,6 @@ if (is_clang) {
       "../../core/fpdfapi/page",
       "../../core/fpdfapi/parser",
       "../../core/fpdfdoc",
-      "../../third_party:pdfium_base",
     ]
   }
   if (pdf_enable_xfa) {
@@ -476,7 +455,7 @@ if (is_clang) {
       deps = [
         ":fuzzer_helper",
         ":fuzzer_pdf_templates",
-        "../../third_party:pdfium_base",
+        "../../core/fxcrt",
       ]
       public_fuzzer = true
     }
@@ -485,7 +464,6 @@ if (is_clang) {
       deps = [
         ":fuzzer_helper",
         ":fuzzer_pdf_templates",
-        "../../third_party:pdfium_base",
       ]
       public_fuzzer = true
     }
@@ -506,7 +484,7 @@ pdfium_fuzzer("pdf_cmap_fuzzer") {
     "../../:freetype_common",
     "../../core/fpdfapi/font",
     "../../core/fxcrt",
-    "../../third_party:pdfium_base",
+    "../../core/fxge",
   ]
 }
 
@@ -530,7 +508,7 @@ pdfium_fuzzer("pdf_codec_icc_fuzzer") {
   sources = [ "pdf_codec_icc_fuzzer.cc" ]
   deps = [
     "../../core/fxcodec",
-    "../../third_party:pdfium_base",
+    "../../core/fxcrt",
     "../../third_party/:lcms2",
   ]
 }
@@ -556,7 +534,10 @@ pdfium_fuzzer("pdf_codec_rle_fuzzer") {
 
 pdfium_fuzzer("pdf_font_fuzzer") {
   sources = [ "pdf_font_fuzzer.cc" ]
-  deps = [ "../../:pdfium_public_headers" ]
+  deps = [
+    "../../:pdfium_public_headers",
+    "../../core/fxcrt",
+  ]
 }
 
 pdfium_fuzzer("pdf_hint_table_fuzzer") {
@@ -564,7 +545,6 @@ pdfium_fuzzer("pdf_hint_table_fuzzer") {
   deps = [
     "../../core/fpdfapi/parser",
     "../../core/fxcrt",
-    "../../third_party:pdfium_base",
   ]
 }
 
@@ -580,10 +560,7 @@ pdfium_fuzzer("pdf_jpx_fuzzer") {
 
 pdfium_fuzzer("pdf_psengine_fuzzer") {
   sources = [ "pdf_psengine_fuzzer.cc" ]
-  deps = [
-    "../../core/fpdfapi/page",
-    "../../third_party:pdfium_base",
-  ]
+  deps = [ "../../core/fpdfapi/page" ]
 }
 
 pdfium_fuzzer("pdf_scanlinecompositor_fuzzer") {
@@ -592,7 +569,6 @@ pdfium_fuzzer("pdf_scanlinecompositor_fuzzer") {
     ":fuzzer_utils",
     "../../core/fxcrt",
     "../../core/fxge",
-    "../../third_party:pdfium_base",
   ]
 }
 
@@ -601,16 +577,12 @@ pdfium_fuzzer("pdf_streamparser_fuzzer") {
   deps = [
     "../../core/fpdfapi/page",
     "../../core/fpdfapi/parser",
-    "../../third_party:pdfium_base",
   ]
 }
 
 pdfium_fuzzer("pdf_xml_fuzzer") {
   sources = [ "pdf_xml_fuzzer.cc" ]
-  deps = [
-    "../../core/fxcrt",
-    "../../third_party:pdfium_base",
-  ]
+  deps = [ "../../core/fxcrt" ]
 }
 
 pdfium_fuzzer("pdfium_fuzzer") {

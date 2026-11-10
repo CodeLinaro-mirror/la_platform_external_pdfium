@@ -6,28 +6,23 @@
 
 #include <limits.h>
 #include <stddef.h>
-#include <stdint.h>
-#include <string.h>
 
 #include <algorithm>
 
+#include "core/fxcrt/check_op.h"
+#include "core/fxcrt/fx_memory.h"
 #include "core/fxcrt/fx_string.h"
 #include "core/fxcrt/fx_system.h"
+#include "core/fxcrt/notreached.h"
 #include "core/fxge/cfx_font.h"
+#include "core/fxge/cfx_gemodule.h"
+#include "core/fxge/dib/cfx_dibbase.h"
+#include "core/fxge/dib/cfx_dibitmap.h"
 #include "core/fxge/text_char_pos.h"
-#include "third_party/base/check_op.h"
-#include "third_party/base/notreached.h"
 
 CTextOnlyPrinterDriver::CTextOnlyPrinterDriver(HDC hDC)
-    : m_hDC(hDC),
-      m_Width(INT_MAX),
-      m_Height(INT_MAX),
-      m_HorzSize(INT_MAX),
-      m_VertSize(INT_MAX),
-      m_OriginY(0.0f),
-      m_SetOrigin(false) {
-  m_nBitsPerPixel = ::GetDeviceCaps(m_hDC, BITSPIXEL);
-}
+    : dc_handle_(hDC),
+      bits_per_pixel_(::GetDeviceCaps(dc_handle_, BITSPIXEL)) {}
 
 CTextOnlyPrinterDriver::~CTextOnlyPrinterDriver() = default;
 
@@ -35,25 +30,27 @@ DeviceType CTextOnlyPrinterDriver::GetDeviceType() const {
   return DeviceType::kPrinter;
 }
 
-int CTextOnlyPrinterDriver::GetDeviceCaps(int caps_id) const {
-  switch (caps_id) {
-    case FXDC_PIXEL_WIDTH:
-      return m_Width;
-    case FXDC_PIXEL_HEIGHT:
-      return m_Height;
-    case FXDC_BITS_PIXEL:
-      return m_nBitsPerPixel;
-    case FXDC_RENDER_CAPS:
-      return 0;
-    case FXDC_HORZ_SIZE:
-      return m_HorzSize;
-    case FXDC_VERT_SIZE:
-      return m_VertSize;
-    default:
-      NOTREACHED();
-      return 0;
-  }
+int CTextOnlyPrinterDriver::GetPixelWidth() const {
+  return INT_MAX;
 }
+
+int CTextOnlyPrinterDriver::GetPixelHeight() const {
+  return INT_MAX;
+}
+
+int CTextOnlyPrinterDriver::GetBitsPerPixel() const {
+  return bits_per_pixel_;
+}
+
+int CTextOnlyPrinterDriver::GetHorzSize() const {
+  return INT_MAX;
+}
+
+int CTextOnlyPrinterDriver::GetVertSize() const {
+  return INT_MAX;
+}
+
+void CTextOnlyPrinterDriver::Clear(uint32_t color) {}
 
 void CTextOnlyPrinterDriver::SaveState() {}
 
@@ -73,17 +70,17 @@ bool CTextOnlyPrinterDriver::SetClip_PathStroke(
   return false;
 }
 
-bool CTextOnlyPrinterDriver::DrawPath(const CFX_Path& path,
-                                      const CFX_Matrix* pObject2Device,
-                                      const CFX_GraphStateData* pGraphState,
-                                      uint32_t fill_color,
-                                      uint32_t stroke_color,
-                                      const CFX_FillRenderOptions& fill_options,
-                                      BlendMode blend_type) {
+bool CTextOnlyPrinterDriver::DrawPath(
+    const CFX_Path& path,
+    const CFX_Matrix* pObject2Device,
+    const CFX_GraphStateData* pGraphState,
+    uint32_t fill_color,
+    uint32_t stroke_color,
+    const CFX_FillRenderOptions& fill_options) {
   return false;
 }
 
-bool CTextOnlyPrinterDriver::SetDIBits(const RetainPtr<CFX_DIBBase>& pBitmap,
+bool CTextOnlyPrinterDriver::SetDIBits(RetainPtr<const CFX_DIBBase> bitmap,
                                        uint32_t color,
                                        const FX_RECT& src_rect,
                                        int left,
@@ -92,49 +89,45 @@ bool CTextOnlyPrinterDriver::SetDIBits(const RetainPtr<CFX_DIBBase>& pBitmap,
   return false;
 }
 
-bool CTextOnlyPrinterDriver::GetClipBox(FX_RECT* pRect) {
-  pRect->left = 0;
-  pRect->right = m_Width;
-  pRect->top = 0;
-  pRect->bottom = m_Height;
-  return true;
+FX_RECT CTextOnlyPrinterDriver::GetClipBox() const {
+  return FX_RECT(0, 0, INT_MAX, INT_MAX);
 }
 
-bool CTextOnlyPrinterDriver::StretchDIBits(
-    const RetainPtr<CFX_DIBBase>& pBitmap,
-    uint32_t color,
-    int dest_left,
-    int dest_top,
-    int dest_width,
-    int dest_height,
-    const FX_RECT* pClipRect,
-    const FXDIB_ResampleOptions& options,
-    BlendMode blend_type) {
+bool CTextOnlyPrinterDriver::StretchDIBits(RetainPtr<const CFX_DIBBase> bitmap,
+                                           uint32_t color,
+                                           int dest_left,
+                                           int dest_top,
+                                           int dest_width,
+                                           int dest_height,
+                                           const FX_RECT* pClipRect,
+                                           const FXDIB_ResampleOptions& options,
+                                           BlendMode blend_type) {
   return false;
 }
 
-bool CTextOnlyPrinterDriver::StartDIBits(
-    const RetainPtr<CFX_DIBBase>& pBitmap,
-    int bitmap_alpha,
+RenderDeviceDriverIface::StartResult CTextOnlyPrinterDriver::StartDIBits(
+    RetainPtr<const CFX_DIBBase> bitmap,
+    float alpha,
     uint32_t color,
     const CFX_Matrix& matrix,
     const FXDIB_ResampleOptions& options,
-    std::unique_ptr<CFX_ImageRenderer>* handle,
     BlendMode blend_type) {
-  return false;
+  return {Result::kNotSupported, nullptr};
 }
 
 bool CTextOnlyPrinterDriver::DrawDeviceText(
     pdfium::span<const TextCharPos> pCharPos,
-    CFX_Font* pFont,
+    CFX_Font* font,
     const CFX_Matrix& mtObject2Device,
     float font_size,
     uint32_t color,
     const CFX_TextRenderOptions& /*options*/) {
-  if (g_pdfium_print_mode != WindowsPrintMode::kTextOnly)
+  if (CFX_GEModule::GetPrintMode() != WindowsPrintMode::kTextOnly) {
     return false;
-  if (pCharPos.empty() || !pFont || !pFont->IsEmbedded() || !pFont->IsTTFont())
+  }
+  if (pCharPos.empty() || !font) {
     return false;
+  }
 
   // Scale factor used to minimize the kerning problems caused by rounding
   // errors below. Value chosen based on the title of https://crbug.com/18383
@@ -147,33 +140,35 @@ bool CTextOnlyPrinterDriver::DrawDeviceText(
   WideString wsText;
   size_t len = pCharPos.size();
   float fOffsetY = mtObject2Device.f * kScaleFactor;
-  if (m_SetOrigin && FXSYS_roundf(m_OriginY) != FXSYS_roundf(fOffsetY)) {
+  if (set_origin_ && FXSYS_roundf(origin_y_) != FXSYS_roundf(fOffsetY)) {
     wsText += L"\r\n";
     len += 2;
   }
   wsText.Reserve(len);
-  m_OriginY = fOffsetY;
-  m_SetOrigin = true;
+  origin_y_ = fOffsetY;
+  set_origin_ = true;
 
   // Text
   for (const auto& charpos : pCharPos) {
     // Only works with PDFs from Skia's PDF generator. Cannot handle arbitrary
     // values from PDFs.
-    DCHECK_EQ(charpos.m_AdjustMatrix[0], 0);
-    DCHECK_EQ(charpos.m_AdjustMatrix[1], 0);
-    DCHECK_EQ(charpos.m_AdjustMatrix[2], 0);
-    DCHECK_EQ(charpos.m_AdjustMatrix[3], 0);
-    DCHECK_EQ(charpos.m_Origin.y, 0);
-    wsText += charpos.m_Unicode;
+    DCHECK_EQ(charpos.adjust_matrix_[0], 0);
+    DCHECK_EQ(charpos.adjust_matrix_[1], 0);
+    DCHECK_EQ(charpos.adjust_matrix_[2], 0);
+    DCHECK_EQ(charpos.adjust_matrix_[3], 0);
+    DCHECK_EQ(charpos.origin_.y, 0);
+    wsText += charpos.unicode_;
   }
   ByteString text = wsText.ToDefANSI();
-  auto text_span = text.span();
+  auto text_span = pdfium::as_bytes(text.span());
+  uint8_t buffer[1026];
+  auto [header_span, buffer_span] = pdfium::span(buffer).split_at<2>();
+  auto header_span16 = fxcrt::reinterpret_span<uint16_t>(header_span);
   while (!text_span.empty()) {
-    uint8_t buffer[1026];
     size_t send_len = std::min<size_t>(text_span.size(), 1024);
-    *(reinterpret_cast<uint16_t*>(buffer)) = static_cast<uint16_t>(send_len);
-    memcpy(buffer + 2, text_span.data(), send_len);
-    ::GdiComment(m_hDC, static_cast<UINT>(send_len + 2), buffer);
+    header_span16[0] = static_cast<uint16_t>(send_len);
+    buffer_span.copy_prefix_from(text_span.first(send_len));
+    ::GdiComment(dc_handle_, static_cast<UINT>(send_len + 2), buffer);
     text_span = text_span.subspan(send_len);
   }
   return true;
@@ -183,12 +178,11 @@ bool CTextOnlyPrinterDriver::MultiplyAlpha(float alpha) {
   // Not needed. All callers are using `CFX_DIBitmap`-backed raster devices
   // anyway.
   NOTREACHED();
-  return false;
 }
 
-bool CTextOnlyPrinterDriver::MultiplyAlpha(const RetainPtr<CFX_DIBBase>& mask) {
+bool CTextOnlyPrinterDriver::MultiplyAlphaMask(
+    RetainPtr<const CFX_DIBitmap> mask) {
   // Not needed. All callers are using `CFX_DIBitmap`-backed raster devices
   // anyway.
   NOTREACHED();
-  return false;
 }

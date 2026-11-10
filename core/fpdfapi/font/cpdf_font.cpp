@@ -7,6 +7,7 @@
 #include "core/fpdfapi/font/cpdf_font.h"
 
 #include <algorithm>
+#include <array>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -26,64 +27,40 @@
 #include "core/fpdfapi/parser/cpdf_name.h"
 #include "core/fpdfapi/parser/cpdf_stream.h"
 #include "core/fpdfapi/parser/cpdf_stream_acc.h"
+#include "core/fxcrt/check.h"
 #include "core/fxcrt/fx_codepage.h"
 #include "core/fxcrt/fx_safe_types.h"
 #include "core/fxcrt/stl_util.h"
-#include "core/fxge/cfx_fontmapper.h"
+#include "core/fxge/cfx_standardfont.h"
 #include "core/fxge/cfx_substfont.h"
-#include "core/fxge/freetype/fx_freetype.h"
 #include "core/fxge/fx_font.h"
-#include "third_party/base/check.h"
-#include "third_party/base/numerics/safe_conversions.h"
+#include "core/fxge/fx_fontencoding.h"
 
 namespace {
 
-constexpr size_t kChineseFontNameSize = 4;
-const uint8_t kChineseFontNames[][kChineseFontNameSize] = {
-    {0xCB, 0xCE, 0xCC, 0xE5},
-    {0xBF, 0xAC, 0xCC, 0xE5},
-    {0xBA, 0xDA, 0xCC, 0xE5},
-    {0xB7, 0xC2, 0xCB, 0xCE},
-    {0xD0, 0xC2, 0xCB, 0xCE}};
+constexpr std::array<const char*, 5> kChineseFontNames = {{
+    "\xCB\xCE\xCC\xE5",
+    "\xBF\xAC\xCC\xE5",
+    "\xBA\xDA\xCC\xE5",
+    "\xB7\xC2\xCB\xCE",
+    "\xD0\xC2\xCB\xCE",
+}};
 
 }  // namespace
 
-CPDF_Font::CPDF_Font(CPDF_Document* pDocument,
-                     RetainPtr<CPDF_Dictionary> pFontDict)
-    : m_pDocument(pDocument),
-      m_pFontDict(std::move(pFontDict)),
-      m_BaseFontName(m_pFontDict->GetByteStringFor("BaseFont")) {}
+CPDF_Font::CPDF_Font(CPDF_Document* document,
+                     RetainPtr<CPDF_Dictionary> font_dict)
+    : document_(document),
+      font_dict_(std::move(font_dict)),
+      base_font_name_(font_dict_->GetByteStringFor("BaseFont")) {}
 
 CPDF_Font::~CPDF_Font() {
-  if (m_pFontFile)
-    m_pDocument->MaybePurgeFontFileStreamAcc(std::move(m_pFontFile));
-}
-
-bool CPDF_Font::IsType1Font() const {
-  return false;
-}
-
-bool CPDF_Font::IsTrueTypeFont() const {
-  return false;
-}
-
-bool CPDF_Font::IsType3Font() const {
-  return false;
-}
-
-bool CPDF_Font::IsCIDFont() const {
-  return false;
-}
-
-const CPDF_Type1Font* CPDF_Font::AsType1Font() const {
-  return nullptr;
+  if (!will_be_destroyed_ && font_file_) {
+    document_->MaybePurgeFontFileStreamAcc(std::move(font_file_));
+  }
 }
 
 CPDF_Type1Font* CPDF_Font::AsType1Font() {
-  return nullptr;
-}
-
-const CPDF_TrueTypeFont* CPDF_Font::AsTrueTypeFont() const {
   return nullptr;
 }
 
@@ -91,15 +68,7 @@ CPDF_TrueTypeFont* CPDF_Font::AsTrueTypeFont() {
   return nullptr;
 }
 
-const CPDF_Type3Font* CPDF_Font::AsType3Font() const {
-  return nullptr;
-}
-
 CPDF_Type3Font* CPDF_Font::AsType3Font() {
-  return nullptr;
-}
-
-const CPDF_CIDFont* CPDF_Font::AsCIDFont() const {
   return nullptr;
 }
 
@@ -117,114 +86,130 @@ int CPDF_Font::GlyphFromCharCodeExt(uint32_t charcode) {
 }
 #endif
 
-void CPDF_Font::WillBeDestroyed() {}
+void CPDF_Font::WillBeDestroyed() {
+  will_be_destroyed_ = true;
+}
 
 bool CPDF_Font::IsVertWriting() const {
   const CPDF_CIDFont* pCIDFont = AsCIDFont();
-  return pCIDFont ? pCIDFont->IsVertWriting() : m_Font.IsVertical();
-}
-
-int CPDF_Font::AppendChar(char* buf, uint32_t charcode) const {
-  *buf = static_cast<char>(charcode);
-  return 1;
+  return pCIDFont ? pCIDFont->IsVertWriting() : font_.IsVertical();
 }
 
 void CPDF_Font::AppendChar(ByteString* str, uint32_t charcode) const {
-  char buf[4];
-  int len = AppendChar(buf, charcode);
-  *str += ByteStringView(buf, len);
+  *str += static_cast<char>(charcode);
 }
 
 WideString CPDF_Font::UnicodeFromCharCode(uint32_t charcode) const {
-  if (!m_bToUnicodeLoaded)
+  if (!to_unicode_loaded_) {
     LoadUnicodeMap();
+  }
 
-  return m_pToUnicodeMap ? m_pToUnicodeMap->Lookup(charcode) : WideString();
+  return to_unicode_map_ ? to_unicode_map_->Lookup(charcode) : WideString();
 }
 
 uint32_t CPDF_Font::CharCodeFromUnicode(wchar_t unicode) const {
-  if (!m_bToUnicodeLoaded)
+  if (!to_unicode_loaded_) {
     LoadUnicodeMap();
+  }
 
-  return m_pToUnicodeMap ? m_pToUnicodeMap->ReverseLookup(unicode) : 0;
+  return to_unicode_map_ ? to_unicode_map_->ReverseLookup(unicode) : 0;
 }
 
 bool CPDF_Font::HasFontWidths() const {
   return true;
 }
 
-void CPDF_Font::LoadFontDescriptor(const CPDF_Dictionary* pFontDesc) {
-  m_Flags = pFontDesc->GetIntegerFor("Flags", FXFONT_NONSYMBOLIC);
+void CPDF_Font::LoadFontDescriptor(const CPDF_Dictionary* font_desc) {
+  flags_ = font_desc->GetIntegerFor("Flags", pdfium::kFontStyleNonSymbolic);
   int ItalicAngle = 0;
   bool bExistItalicAngle = false;
-  if (pFontDesc->KeyExist("ItalicAngle")) {
-    ItalicAngle = pFontDesc->GetIntegerFor("ItalicAngle");
+  if (font_desc->KeyExist("ItalicAngle")) {
+    ItalicAngle = font_desc->GetIntegerFor("ItalicAngle");
     bExistItalicAngle = true;
   }
   if (ItalicAngle < 0) {
-    m_Flags |= FXFONT_ITALIC;
-    m_ItalicAngle = ItalicAngle;
+    flags_ |= pdfium::kFontStyleItalic;
+    italic_angle_ = ItalicAngle;
   }
   bool bExistStemV = false;
-  if (pFontDesc->KeyExist("StemV")) {
-    m_StemV = pFontDesc->GetIntegerFor("StemV");
+  if (font_desc->KeyExist("StemV")) {
+    stem_v_ = font_desc->GetIntegerFor("StemV");
     bExistStemV = true;
   }
+  bool has_valid_font_weight = false;
+  if (font_desc->KeyExist("FontWeight")) {
+    int font_weight = font_desc->GetIntegerFor("FontWeight");
+    has_valid_font_weight = font_weight > 0;
+    if (has_valid_font_weight) {
+      font_weight_ = font_weight;
+    }
+  }
   bool bExistAscent = false;
-  if (pFontDesc->KeyExist("Ascent")) {
-    m_Ascent = pFontDesc->GetIntegerFor("Ascent");
+  if (font_desc->KeyExist("Ascent")) {
+    ascent_ = font_desc->GetIntegerFor("Ascent");
     bExistAscent = true;
   }
   bool bExistDescent = false;
-  if (pFontDesc->KeyExist("Descent")) {
-    m_Descent = pFontDesc->GetIntegerFor("Descent");
+  if (font_desc->KeyExist("Descent")) {
+    descent_ = font_desc->GetIntegerFor("Descent");
     bExistDescent = true;
   }
   bool bExistCapHeight = false;
-  if (pFontDesc->KeyExist("CapHeight"))
+  if (font_desc->KeyExist("CapHeight")) {
     bExistCapHeight = true;
+  }
   if (bExistItalicAngle && bExistAscent && bExistCapHeight && bExistDescent &&
-      bExistStemV) {
-    m_Flags |= FXFONT_USEEXTERNATTR;
+      (bExistStemV || has_valid_font_weight)) {
+    flags_ |= kFontUseExternAttr;
   }
-  if (m_Descent > 10)
-    m_Descent = -m_Descent;
-  RetainPtr<const CPDF_Array> pBBox = pFontDesc->GetArrayFor("FontBBox");
+  if (descent_ > 10) {
+    descent_ = -descent_;
+  }
+  RetainPtr<const CPDF_Array> pBBox = font_desc->GetArrayFor("FontBBox");
   if (pBBox) {
-    m_FontBBox.left = pBBox->GetIntegerAt(0);
-    m_FontBBox.bottom = pBBox->GetIntegerAt(1);
-    m_FontBBox.right = pBBox->GetIntegerAt(2);
-    m_FontBBox.top = pBBox->GetIntegerAt(3);
+    font_bbox_.left = pBBox->GetIntegerAt(0);
+    font_bbox_.bottom = pBBox->GetIntegerAt(1);
+    font_bbox_.right = pBBox->GetIntegerAt(2);
+    font_bbox_.top = pBBox->GetIntegerAt(3);
   }
 
-  RetainPtr<const CPDF_Stream> pFontFile = pFontDesc->GetStreamFor("FontFile");
-  if (!pFontFile)
-    pFontFile = pFontDesc->GetStreamFor("FontFile2");
-  if (!pFontFile)
-    pFontFile = pFontDesc->GetStreamFor("FontFile3");
-  if (!pFontFile)
+  RetainPtr<const CPDF_Stream> font_file = font_desc->GetStreamFor("FontFile");
+  if (!font_file) {
+    font_file = font_desc->GetStreamFor("FontFile2");
+  }
+  if (!font_file) {
+    font_file = font_desc->GetStreamFor("FontFile3");
+  }
+  if (!font_file) {
     return;
+  }
 
-  const uint64_t key = pFontFile->KeyForCache();
-  m_pFontFile = m_pDocument->GetFontFileStreamAcc(std::move(pFontFile));
-  if (!m_pFontFile)
+  const uint64_t key = font_file->KeyForCache();
+  font_file_ = document_->GetFontFileStreamAcc(std::move(font_file));
+  if (!font_file_) {
     return;
+  }
 
-  if (!m_Font.LoadEmbedded(m_pFontFile->GetSpan(), IsVertWriting(), key))
-    m_pDocument->MaybePurgeFontFileStreamAcc(std::move(m_pFontFile));
+  if (!font_.LoadFaceZeroFromSpan(font_file_->GetSpan(), IsVertWriting(),
+                                  key)) {
+    document_->MaybePurgeFontFileStreamAcc(std::move(font_file_));
+  }
 }
 
 void CPDF_Font::CheckFontMetrics() {
-  if (m_FontBBox.top == 0 && m_FontBBox.bottom == 0 && m_FontBBox.left == 0 &&
-      m_FontBBox.right == 0) {
-    FXFT_FaceRec* face = m_Font.GetFaceRec();
+  if (font_bbox_.top == 0 && font_bbox_.bottom == 0 && font_bbox_.left == 0 &&
+      font_bbox_.right == 0) {
+    RetainPtr<CFX_Face> face = font_.GetFace();
     if (face) {
-      m_FontBBox.left = TT2PDF(FXFT_Get_Face_xMin(face), face);
-      m_FontBBox.bottom = TT2PDF(FXFT_Get_Face_yMin(face), face);
-      m_FontBBox.right = TT2PDF(FXFT_Get_Face_xMax(face), face);
-      m_FontBBox.top = TT2PDF(FXFT_Get_Face_yMax(face), face);
-      m_Ascent = TT2PDF(FXFT_Get_Face_Ascender(face), face);
-      m_Descent = TT2PDF(FXFT_Get_Face_Descender(face), face);
+      // Note that `font_bbox_` is deliberately flipped.
+      const FX_RECT raw_bbox = face->GetBBox();
+      const uint16_t upem = face->GetUnitsPerEm();
+      font_bbox_.left = NormalizeFontMetric(raw_bbox.left, upem);
+      font_bbox_.bottom = NormalizeFontMetric(raw_bbox.top, upem);
+      font_bbox_.right = NormalizeFontMetric(raw_bbox.right, upem);
+      font_bbox_.top = NormalizeFontMetric(raw_bbox.bottom, upem);
+      ascent_ = NormalizeFontMetric(face->GetAscender(), upem);
+      descent_ = NormalizeFontMetric(face->GetDescender(), upem);
     } else {
       bool bFirst = true;
       for (int i = 0; i < 256; i++) {
@@ -233,121 +218,294 @@ void CPDF_Font::CheckFontMetrics() {
           continue;
         }
         if (bFirst) {
-          m_FontBBox = rect;
+          font_bbox_ = rect;
           bFirst = false;
         } else {
-          m_FontBBox.left = std::min(m_FontBBox.left, rect.left);
-          m_FontBBox.top = std::max(m_FontBBox.top, rect.top);
-          m_FontBBox.right = std::max(m_FontBBox.right, rect.right);
-          m_FontBBox.bottom = std::min(m_FontBBox.bottom, rect.bottom);
+          font_bbox_.left = std::min(font_bbox_.left, rect.left);
+          font_bbox_.top = std::max(font_bbox_.top, rect.top);
+          font_bbox_.right = std::max(font_bbox_.right, rect.right);
+          font_bbox_.bottom = std::min(font_bbox_.bottom, rect.bottom);
         }
       }
     }
   }
-  if (m_Ascent == 0 && m_Descent == 0) {
+  if (ascent_ == 0 && descent_ == 0) {
     FX_RECT rect = GetCharBBox('A');
-    m_Ascent = rect.bottom == rect.top ? m_FontBBox.top : rect.top;
+    ascent_ = rect.bottom == rect.top ? font_bbox_.top : rect.top;
     rect = GetCharBBox('g');
-    m_Descent = rect.bottom == rect.top ? m_FontBBox.bottom : rect.bottom;
+    descent_ = rect.bottom == rect.top ? font_bbox_.bottom : rect.bottom;
   }
 }
 
-void CPDF_Font::LoadUnicodeMap() const {
-  m_bToUnicodeLoaded = true;
-  RetainPtr<const CPDF_Stream> pStream = m_pFontDict->GetStreamFor("ToUnicode");
-  if (!pStream)
-    return;
+bool CPDF_Font::ShouldApplyGlyphSpacingHeuristic(
+    const CFX_Font* current_font,
+    bool is_vertical_writing) const {
+  if (is_vertical_writing || IsEmbedded() || !HasFontWidths()) {
+    return false;
+  }
 
-  m_pToUnicodeMap = std::make_unique<CPDF_ToUnicodeMap>(std::move(pStream));
+  // Skip if we loaded a standard alternate font.
+  // example: Helvetica -> Arial
+  ByteString base_font_name = GetBaseFontName();
+  base_font_name.MakeLower();
+
+  std::optional<CFX_StandardFont::Index> base_font_index =
+      CFX_StandardFont::GetStandardFontIndex(base_font_name);
+  if (base_font_index.has_value()) {
+    return false;
+  }
+
+  CFX_SubstFont* subst_font = current_font->GetSubstFont();
+  if (subst_font->IsBuiltInGenericFont()) {
+    return false;
+  }
+
+  return !subst_font->IsActualFontLoaded(base_font_name);
+}
+
+void CPDF_Font::LoadUnicodeMap() const {
+  to_unicode_loaded_ = true;
+  RetainPtr<const CPDF_Stream> pStream = font_dict_->GetStreamFor("ToUnicode");
+  if (!pStream) {
+    return;
+  }
+
+  to_unicode_map_ = std::make_unique<CPDF_ToUnicodeMap>(std::move(pStream));
 }
 
 int CPDF_Font::GetStringWidth(ByteStringView pString) {
   size_t offset = 0;
   int width = 0;
-  while (offset < pString.GetLength())
-    width += GetCharWidthF(GetNextChar(pString, &offset));
+  while (offset < pString.GetLength()) {
+    width += GetCharWidth(GetNextChar(pString, &offset));
+  }
   return width;
 }
 
 // static
-RetainPtr<CPDF_Font> CPDF_Font::GetStockFont(CPDF_Document* pDoc,
+RetainPtr<CPDF_Font> CPDF_Font::GetStockFont(CPDF_Document* doc,
                                              ByteStringView name) {
   ByteString fontname(name);
-  absl::optional<CFX_FontMapper::StandardFont> font_id =
-      CFX_FontMapper::GetStandardFontName(&fontname);
-  if (!font_id.has_value())
+  std::optional<CFX_StandardFont::Index> font_id =
+      CFX_StandardFont::GetStandardFontIndex(fontname);
+  if (!font_id.has_value()) {
     return nullptr;
+  }
+  fontname = CFX_StandardFont::GetCanonicalFontName(font_id.value());
 
-  auto* pFontGlobals = CPDF_FontGlobals::GetInstance();
-  RetainPtr<CPDF_Font> pFont = pFontGlobals->Find(pDoc, font_id.value());
-  if (pFont)
-    return pFont;
+  auto* font_globals = CPDF_FontGlobals::GetInstance();
+  RetainPtr<CPDF_Font> font = font_globals->Find(doc, font_id.value());
+  if (font) {
+    return font;
+  }
 
-  auto pDict = pDoc->New<CPDF_Dictionary>();
-  pDict->SetNewFor<CPDF_Name>("Type", "Font");
-  pDict->SetNewFor<CPDF_Name>("Subtype", "Type1");
-  pDict->SetNewFor<CPDF_Name>("BaseFont", fontname);
-  pDict->SetNewFor<CPDF_Name>("Encoding",
-                              pdfium::font_encodings::kWinAnsiEncoding);
-  pFont = CPDF_Font::Create(nullptr, std::move(pDict), nullptr);
-  pFontGlobals->Set(pDoc, font_id.value(), pFont);
-  return pFont;
+  auto dict = doc->New<CPDF_Dictionary>();
+  dict->SetNewFor<CPDF_Name>("Type", "Font");
+  dict->SetNewFor<CPDF_Name>("Subtype", "Type1");
+  dict->SetNewFor<CPDF_Name>("BaseFont", fontname);
+  dict->SetNewFor<CPDF_Name>("Encoding",
+                             pdfium::font_encodings::kWinAnsiEncoding);
+  font = CPDF_Font::Create(nullptr, std::move(dict), nullptr);
+  font_globals->Set(doc, font_id.value(), font);
+  return font;
 }
 
 // static
-RetainPtr<CPDF_Font> CPDF_Font::Create(CPDF_Document* pDoc,
-                                       RetainPtr<CPDF_Dictionary> pFontDict,
+RetainPtr<CPDF_Font> CPDF_Font::Create(CPDF_Document* doc,
+                                       RetainPtr<CPDF_Dictionary> font_dict,
                                        FormFactoryIface* pFactory) {
-  ByteString type = pFontDict->GetByteStringFor("Subtype");
-  RetainPtr<CPDF_Font> pFont;
+  ByteString type = font_dict->GetByteStringFor("Subtype");
+  RetainPtr<CPDF_Font> font;
   if (type == "TrueType") {
-    ByteString tag = pFontDict->GetByteStringFor("BaseFont").First(4);
-    for (size_t i = 0; i < std::size(kChineseFontNames); ++i) {
-      if (tag == ByteString(kChineseFontNames[i], kChineseFontNameSize)) {
-        RetainPtr<const CPDF_Dictionary> pFontDesc =
-            pFontDict->GetDictFor("FontDescriptor");
-        if (!pFontDesc || !pFontDesc->KeyExist("FontFile2"))
-          pFont = pdfium::MakeRetain<CPDF_CIDFont>(pDoc, std::move(pFontDict));
+    ByteString tag = font_dict->GetByteStringFor("BaseFont").First(4);
+    for (const char* chinese_font_name : kChineseFontNames) {
+      if (tag == chinese_font_name) {
+        RetainPtr<const CPDF_Dictionary> font_desc =
+            font_dict->GetDictFor("FontDescriptor");
+        if (!font_desc || !font_desc->KeyExist("FontFile2")) {
+          font = pdfium::MakeRetain<CPDF_CIDFont>(doc, std::move(font_dict));
+        }
         break;
       }
     }
-    if (!pFont)
-      pFont = pdfium::MakeRetain<CPDF_TrueTypeFont>(pDoc, std::move(pFontDict));
+    if (!font) {
+      font = pdfium::MakeRetain<CPDF_TrueTypeFont>(doc, std::move(font_dict));
+    }
   } else if (type == "Type3") {
-    pFont = pdfium::MakeRetain<CPDF_Type3Font>(pDoc, std::move(pFontDict),
-                                               pFactory);
+    font =
+        pdfium::MakeRetain<CPDF_Type3Font>(doc, std::move(font_dict), pFactory);
   } else if (type == "Type0") {
-    pFont = pdfium::MakeRetain<CPDF_CIDFont>(pDoc, std::move(pFontDict));
+    font = pdfium::MakeRetain<CPDF_CIDFont>(doc, std::move(font_dict));
   } else {
-    pFont = pdfium::MakeRetain<CPDF_Type1Font>(pDoc, std::move(pFontDict));
+    font = pdfium::MakeRetain<CPDF_Type1Font>(doc, std::move(font_dict));
   }
-  if (!pFont->Load())
+  if (!font->Load()) {
     return nullptr;
+  }
 
-  return pFont;
+  return font;
 }
 
 uint32_t CPDF_Font::GetNextChar(ByteStringView pString, size_t* pOffset) const {
-  if (pString.IsEmpty())
+  if (pString.IsEmpty()) {
     return 0;
+  }
 
   size_t& offset = *pOffset;
   return offset < pString.GetLength() ? pString[offset++] : pString.Back();
 }
 
 bool CPDF_Font::IsStandardFont() const {
-  if (!IsType1Font())
+  if (!IsType1Font()) {
     return false;
-  if (m_pFontFile)
+  }
+  if (font_file_) {
     return false;
+  }
   return AsType1Font()->IsBase14Font();
 }
 
-absl::optional<FX_Charset> CPDF_Font::GetSubstFontCharset() const {
-  CFX_SubstFont* pFont = m_Font.GetSubstFont();
-  if (!pFont)
-    return absl::nullopt;
-  return pFont->m_Charset;
+bool CPDF_Font::ShouldUseFont(uint32_t glyph_id, bool has_to_unicode) const {
+  // Check for invalid glyph ID.
+  if (glyph_id == static_cast<uint32_t>(-1)) {
+    return false;
+  }
+  if (IsEmbedded()) {
+    return true;
+  }
+  if (!IsTrueTypeFont()) {
+    return true;
+  }
+
+  // For non-embedded TrueType fonts, a glyph ID of 0 may be invalid.
+  //
+  // When a "ToUnicode" entry exists in the font dictionary, it indicates
+  // a "ToUnicode" mapping file is used to convert from CIDs (which
+  // begins at decimal 0) to Unicode code. (See ToUnicode Mapping File
+  // Tutorial - Adobe
+  // https://www.adobe.com/content/dam/acom/en/devnet/acrobat/pdfs/5411.ToUnicode.pdf
+  // and
+  // https://www.freetype.org/freetype2/docs/tutorial/step1.html#section-6)
+  return glyph_id != 0 || has_to_unicode;
+}
+
+std::vector<TextCharPos> CPDF_Font::GetCharPosList(
+    pdfium::span<const uint32_t> char_codes,
+    pdfium::span<const float> char_pos,
+    float font_size) {
+  std::vector<TextCharPos> results;
+  results.reserve(char_codes.size());
+
+  CPDF_CIDFont* cid_font = AsCIDFont();
+  bool is_vertical_writing = cid_font && cid_font->IsVertWriting();
+  bool has_to_unicode = !!GetFontDict()->GetStreamFor("ToUnicode");
+  for (size_t i = 0; i < char_codes.size(); ++i) {
+    uint32_t char_code = char_codes[i];
+    if (char_code == static_cast<uint32_t>(-1)) {
+      continue;
+    }
+
+    bool is_vertical_glyph = false;
+    results.emplace_back();
+    TextCharPos& text_char_pos = results.back();
+    if (cid_font) {
+      text_char_pos.is_cid_font_ = true;
+    }
+    WideString unicode = UnicodeFromCharCode(char_code);
+    text_char_pos.unicode_ = !unicode.IsEmpty() ? unicode.Front() : char_code;
+    text_char_pos.glyph_index_ =
+        GlyphFromCharCode(char_code, &is_vertical_glyph);
+    uint32_t glyph_id = text_char_pos.glyph_index_;
+#if BUILDFLAG(IS_APPLE)
+    text_char_pos.ext_gid_ = GlyphFromCharCodeExt(char_code);
+    glyph_id = text_char_pos.ext_gid_ != static_cast<uint32_t>(-1)
+                   ? text_char_pos.ext_gid_
+                   : text_char_pos.glyph_index_;
+#endif
+    CFX_Font* current_font;
+    if (ShouldUseFont(glyph_id, has_to_unicode)) {
+      current_font = GetFont();
+      text_char_pos.fallback_font_position_ = -1;
+    } else {
+      int32_t fallback_position = FallbackFontFromCharcode(char_code);
+      current_font = GetFontFallback(fallback_position);
+      text_char_pos.fallback_font_position_ = fallback_position;
+      text_char_pos.glyph_index_ =
+          FallbackGlyphFromCharcode(fallback_position, char_code);
+#if BUILDFLAG(IS_APPLE)
+      text_char_pos.ext_gid_ = text_char_pos.glyph_index_;
+#endif
+    }
+
+    if (!IsEmbedded() && !IsCIDFont()) {
+      text_char_pos.font_char_width_ = GetCharWidth(char_code);
+    } else {
+      text_char_pos.font_char_width_ = 0;
+    }
+
+    text_char_pos.origin_ = CFX_PointF(char_pos[i], 0);
+    text_char_pos.glyph_adjust_ = false;
+
+    float scaling_factor = 1.0f;
+    if (ShouldApplyGlyphSpacingHeuristic(current_font, is_vertical_writing)) {
+      int pdf_glyph_width = GetCharWidth(char_code);
+      int font_glyph_width =
+          current_font->GetGlyphWidth(text_char_pos.glyph_index_);
+      if (font_glyph_width && pdf_glyph_width > font_glyph_width + 1) {
+        // Move the initial x position by half of the excess (transformed to
+        // text space coordinates).
+        text_char_pos.origin_.x +=
+            (pdf_glyph_width - font_glyph_width) * font_size / 2000.0f;
+      } else if (pdf_glyph_width && font_glyph_width &&
+                 pdf_glyph_width < font_glyph_width) {
+        scaling_factor = static_cast<float>(pdf_glyph_width) / font_glyph_width;
+        text_char_pos.adjust_matrix_[0] = scaling_factor;
+        text_char_pos.adjust_matrix_[1] = 0.0f;
+        text_char_pos.adjust_matrix_[2] = 0.0f;
+        text_char_pos.adjust_matrix_[3] = 1.0f;
+        text_char_pos.glyph_adjust_ = true;
+      }
+    }
+    if (!cid_font) {
+      continue;
+    }
+
+    uint16_t cid = cid_font->CIDFromCharCode(char_code);
+    if (is_vertical_writing) {
+      text_char_pos.origin_ = CFX_PointF(0, text_char_pos.origin_.x);
+
+      CFX_Point16 vertical_origin = cid_font->GetVertOrigin(cid);
+      text_char_pos.origin_.x -= font_size * vertical_origin.x / 1000;
+      text_char_pos.origin_.y -= font_size * vertical_origin.y / 1000;
+    }
+
+    const CIDTransform* cid_transform = cid_font->GetCIDTransform(cid);
+    if (cid_transform && !is_vertical_glyph) {
+      text_char_pos.adjust_matrix_[0] =
+          cid_font->CIDTransformToFloat(cid_transform->a) * scaling_factor;
+      text_char_pos.adjust_matrix_[1] =
+          cid_font->CIDTransformToFloat(cid_transform->b) * scaling_factor;
+      text_char_pos.adjust_matrix_[2] =
+          cid_font->CIDTransformToFloat(cid_transform->c);
+      text_char_pos.adjust_matrix_[3] =
+          cid_font->CIDTransformToFloat(cid_transform->d);
+      text_char_pos.origin_.x +=
+          cid_font->CIDTransformToFloat(cid_transform->e) * font_size;
+      text_char_pos.origin_.y +=
+          cid_font->CIDTransformToFloat(cid_transform->f) * font_size;
+      text_char_pos.glyph_adjust_ = true;
+    }
+  }
+
+  return results;
+}
+
+std::optional<FX_Charset> CPDF_Font::GetSubstFontCharset() const {
+  const CFX_SubstFont* font = font_.GetSubstFont();
+  if (!font) {
+    return std::nullopt;
+  }
+  return font->GetCharset();
 }
 
 // static
@@ -355,84 +513,112 @@ const char* CPDF_Font::GetAdobeCharName(
     FontEncoding base_encoding,
     const std::vector<ByteString>& charnames,
     uint32_t charcode) {
-  if (charcode >= 256)
+  if (charcode >= 256) {
     return nullptr;
+  }
 
-  if (!charnames.empty() && !charnames[charcode].IsEmpty())
+  if (!charnames.empty() && !charnames[charcode].IsEmpty()) {
     return charnames[charcode].c_str();
+  }
 
   const char* name = nullptr;
-  if (base_encoding != FontEncoding::kBuiltin)
+  if (base_encoding != FontEncoding::kBuiltin) {
     name = CharNameFromPredefinedCharSet(base_encoding, charcode);
-  if (!name)
+  }
+  if (!name) {
     return nullptr;
+  }
 
   DCHECK(name[0]);
   return name;
 }
 
 uint32_t CPDF_Font::FallbackFontFromCharcode(uint32_t charcode) {
-  if (m_FontFallbacks.empty()) {
-    m_FontFallbacks.push_back(std::make_unique<CFX_Font>());
-    FX_SAFE_INT32 safeWeight = m_StemV;
-    safeWeight *= 5;
-    m_FontFallbacks[0]->LoadSubst("Arial", IsTrueTypeFont(), m_Flags,
-                                  safeWeight.ValueOrDefault(FXFONT_FW_NORMAL),
-                                  m_ItalicAngle, FX_CodePage::kDefANSI,
-                                  IsVertWriting());
+  if (font_fallbacks_.empty()) {
+    font_fallbacks_.push_back(std::make_unique<CFX_Font>());
+    FX_SAFE_INT32 safe_weight = stem_v_;
+    safe_weight *= 5;
+    font_fallbacks_.front()->LoadSubstFace(
+        "Arial", IsTrueTypeFont(), flags_,
+        safe_weight.ValueOrDefault(pdfium::kFontWeightNormal), italic_angle_,
+        FX_CodePage::kDefANSI, IsVertWriting());
   }
   return 0;
 }
 
 int CPDF_Font::FallbackGlyphFromCharcode(int fallbackFont, uint32_t charcode) {
-  if (!fxcrt::IndexInBounds(m_FontFallbacks, fallbackFont))
+  if (!fxcrt::IndexInBounds(font_fallbacks_, fallbackFont)) {
     return -1;
+  }
 
   WideString str = UnicodeFromCharCode(charcode);
-  uint32_t unicode = !str.IsEmpty() ? str[0] : charcode;
-  int glyph =
-      FT_Get_Char_Index(m_FontFallbacks[fallbackFont]->GetFaceRec(), unicode);
-  if (glyph == 0)
+  uint32_t unicode = !str.IsEmpty() ? str.Front() : charcode;
+  int glyph = font_fallbacks_[fallbackFont]->GetCharIndex(unicode);
+  if (glyph == 0) {
     return -1;
+  }
 
   return glyph;
 }
 
 CFX_Font* CPDF_Font::GetFontFallback(int position) {
-  if (position < 0 || static_cast<size_t>(position) >= m_FontFallbacks.size())
+  if (position < 0 || static_cast<size_t>(position) >= font_fallbacks_.size()) {
     return nullptr;
-  return m_FontFallbacks[position].get();
+  }
+  return font_fallbacks_[position].get();
+}
+
+bool CPDF_Font::UseTTCharmapUnicode(const RetainPtr<CFX_Face>& face) {
+  size_t charmap_unicode_index = 0;
+  bool charmap_unicode_found = false;
+  bool charmap_mssymbol_found = false;
+  for (size_t i = 0; i < face->GetCharMapCount(); i++) {
+    const CFX_Face::CharMapId charmap_id = face->GetCharMapIdByIndex(i);
+    if (charmap_id == CFX_Face::kWindowsUnicodeCmapId) {
+      face->SetCharMapByIndex(i);
+      return true;
+    }
+    if (charmap_id == CFX_Face::kWindowsSymbolCmapId) {
+      charmap_mssymbol_found = true;
+      continue;
+    }
+    const fxge::FontEncoding encoding = face->GetCharMapEncodingByIndex(i);
+    if (!charmap_unicode_found && encoding == fxge::FontEncoding::kUnicode) {
+      charmap_unicode_found = true;
+      charmap_unicode_index = i;
+    }
+  }
+  if (charmap_unicode_found && !charmap_mssymbol_found) {
+    face->SetCharMapByIndex(charmap_unicode_index);
+    return true;
+  }
+  return false;
 }
 
 // static
-int CPDF_Font::TT2PDF(FT_Pos m, FXFT_FaceRec* face) {
-  int upm = FXFT_Get_Face_UnitsPerEM(face);
-  if (upm == 0)
-    return pdfium::base::saturated_cast<int>(m);
-
-  const double dm = (m * 1000.0 + upm / 2) / upm;
-  return pdfium::base::saturated_cast<int>(dm);
-}
-
-// static
-bool CPDF_Font::UseTTCharmap(FXFT_FaceRec* face,
-                             int platform_id,
-                             int encoding_id) {
-  for (int i = 0; i < face->num_charmaps; i++) {
-    if (FXFT_Get_Charmap_PlatformID(face->charmaps[i]) == platform_id &&
-        FXFT_Get_Charmap_EncodingID(face->charmaps[i]) == encoding_id) {
-      FT_Set_Charmap(face, face->charmaps[i]);
+bool CPDF_Font::UseTTCharmap(const RetainPtr<CFX_Face>& face,
+                             const CFX_Face::CharMapId& cmap_id) {
+  for (size_t i = 0; i < face->GetCharMapCount(); i++) {
+    if (face->GetCharMapIdByIndex(i) == cmap_id) {
+      face->SetCharMapByIndex(i);
       return true;
     }
   }
   return false;
 }
 
-int CPDF_Font::GetFontWeight() const {
-  FX_SAFE_INT32 safeStemV(m_StemV);
-  if (m_StemV < 140)
-    safeStemV *= 5;
-  else
-    safeStemV = safeStemV * 4 + 140;
-  return safeStemV.ValueOrDefault(FXFONT_FW_NORMAL);
+std::optional<int> CPDF_Font::GetFontWeight() const {
+  if (font_weight_.has_value()) {
+    return font_weight_.value();
+  }
+  FX_SAFE_INT32 safe_stem_v(stem_v_);
+  if (stem_v_ < 140) {
+    safe_stem_v *= 5;
+  } else {
+    safe_stem_v = safe_stem_v * 4 + 140;
+  }
+  if (!safe_stem_v.IsValid()) {
+    return std::nullopt;
+  }
+  return safe_stem_v.ValueOrDie();
 }

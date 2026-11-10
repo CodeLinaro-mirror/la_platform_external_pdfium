@@ -8,6 +8,7 @@
 
 #include "build/build_config.h"
 #include "constants/annotation_common.h"
+#include "constants/catalog.h"
 #include "core/fpdfapi/font/cpdf_font.h"
 #include "core/fpdfapi/page/test_with_page_module.h"
 #include "core/fpdfapi/parser/cpdf_dictionary.h"
@@ -23,8 +24,7 @@ TEST_F(BAFontMapTest, DefaultFont) {
 
   auto annot_dict = pdfium::MakeRetain<CPDF_Dictionary>();
   annot_dict->SetNewFor<CPDF_Name>(pdfium::annotation::kSubtype, "Widget");
-  annot_dict->SetNewFor<CPDF_String>("DA", "0 0 0 rg /F1 12 Tf",
-                                     /*bHex=*/false);
+  annot_dict->SetNewFor<CPDF_String>("DA", "0 0 0 rg /F1 12 Tf");
 
   CPDF_BAFontMap font_map(&doc, std::move(annot_dict), "N");
 #if !BUILDFLAG(IS_WIN)
@@ -40,7 +40,8 @@ TEST_F(BAFontMapTest, DefaultFont) {
 TEST_F(BAFontMapTest, Bug853238) {
   CPDF_TestDocument doc;
   auto root_dict = pdfium::MakeRetain<CPDF_Dictionary>();
-  auto acroform_dict = root_dict->SetNewFor<CPDF_Dictionary>("AcroForm");
+  auto acroform_dict =
+      root_dict->SetNewFor<CPDF_Dictionary>(pdfium::catalog::kAcroForm);
   auto annot_dr_dict = acroform_dict->SetNewFor<CPDF_Dictionary>("DR");
   auto annot_font_dict = annot_dr_dict->SetNewFor<CPDF_Dictionary>("Font");
   auto annot_font_f1_dict = annot_font_dict->SetNewFor<CPDF_Dictionary>("F1");
@@ -51,8 +52,7 @@ TEST_F(BAFontMapTest, Bug853238) {
 
   auto annot_dict = pdfium::MakeRetain<CPDF_Dictionary>();
   annot_dict->SetNewFor<CPDF_Name>(pdfium::annotation::kSubtype, "Widget");
-  annot_dict->SetNewFor<CPDF_String>("DA", "0 0 0 rg /F1 12 Tf",
-                                     /*bHex=*/false);
+  annot_dict->SetNewFor<CPDF_String>("DA", "0 0 0 rg /F1 12 Tf");
 
   CPDF_BAFontMap font_map(&doc, std::move(annot_dict), "N");
   EXPECT_EQ(font_map.GetPDFFontAlias(0), "F1");
