@@ -14,12 +14,9 @@
 #include "core/fxcrt/bytestring.h"
 #include "core/fxcrt/observed_ptr.h"
 #include "core/fxcrt/retain_ptr.h"
+#include "core/fxcrt/span.h"
 #include "core/fxge/cfx_face.h"
-
-#if defined(_SKIA_SUPPORT_)
 #include "core/fxge/fx_font.h"
-#include "third_party/skia/include/core/SkRefCnt.h"  // nogncheck
-#endif
 
 class CFX_Font;
 class CFX_GlyphBitmap;
@@ -31,14 +28,14 @@ class CFX_GlyphCache final : public Retainable, public Observable {
  public:
   CONSTRUCT_VIA_MAKE_RETAIN;
 
-  const CFX_GlyphBitmap* LoadGlyphBitmap(const CFX_Font* pFont,
+  const CFX_GlyphBitmap* LoadGlyphBitmap(const CFX_Font* font,
                                          uint32_t glyph_index,
-                                         bool bFontStyle,
+                                         bool is_cid_font,
                                          const CFX_Matrix& matrix,
                                          int dest_width,
-                                         int anti_alias,
+                                         FontAntiAliasingMode anti_alias,
                                          CFX_TextRenderOptions* text_options);
-  const CFX_Path* LoadGlyphPath(const CFX_Font* pFont,
+  const CFX_Path* LoadGlyphPath(const CFX_Font* font,
                                 uint32_t glyph_index,
                                 int dest_width);
   int GetGlyphWidth(const CFX_Font* font,
@@ -46,49 +43,35 @@ class CFX_GlyphCache final : public Retainable, public Observable {
                     int dest_width,
                     int weight);
 
-  RetainPtr<CFX_Face> GetFace() { return m_Face; }
-  FXFT_FaceRec* GetFaceRec() { return m_Face ? m_Face->GetRec() : nullptr; }
-
-#if defined(_SKIA_SUPPORT_)
-  CFX_TypeFace* GetDeviceCache(const CFX_Font* pFont);
-#endif
-
  private:
   explicit CFX_GlyphCache(RetainPtr<CFX_Face> face);
   ~CFX_GlyphCache() override;
 
-  using SizeGlyphCache = std::map<uint32_t, std::unique_ptr<CFX_GlyphBitmap>>;
+  using SizeToGlyphMap = std::map<uint32_t, std::unique_ptr<CFX_GlyphBitmap>>;
   // <glyph_index, width, weight, angle, vertical>
   using PathMapKey = std::tuple<uint32_t, int, int, int, bool>;
   // <glyph_index, dest_width, weight>
   using WidthMapKey = std::tuple<uint32_t, int, int>;
 
-  std::unique_ptr<CFX_GlyphBitmap> RenderGlyph(const CFX_Font* pFont,
-                                               uint32_t glyph_index,
-                                               bool bFontStyle,
+  std::unique_ptr<CFX_GlyphBitmap> RenderGlyph(uint32_t glyph_index,
+                                               bool is_cid_font,
+                                               bool is_vertical,
                                                const CFX_Matrix& matrix,
                                                int dest_width,
-                                               int anti_alias);
-  std::unique_ptr<CFX_GlyphBitmap> RenderGlyph_Nativetext(
-      const CFX_Font* pFont,
-      uint32_t glyph_index,
-      const CFX_Matrix& matrix,
-      int dest_width,
-      int anti_alias);
-  CFX_GlyphBitmap* LookUpGlyphBitmap(const CFX_Font* pFont,
+                                               FontAntiAliasingMode anti_alias,
+                                               const CFX_SubstFont* subst_font);
+  CFX_GlyphBitmap* LookUpGlyphBitmap(const CFX_Font* font,
                                      const CFX_Matrix& matrix,
                                      const ByteString& FaceGlyphsKey,
                                      uint32_t glyph_index,
-                                     bool bFontStyle,
+                                     bool is_cid_font,
                                      int dest_width,
-                                     int anti_alias);
-  RetainPtr<CFX_Face> const m_Face;
-  std::map<ByteString, SizeGlyphCache> m_SizeMap;
-  std::map<PathMapKey, std::unique_ptr<CFX_Path>> m_PathMap;
-  std::map<WidthMapKey, int> m_WidthMap;
-#if defined(_SKIA_SUPPORT_)
-  sk_sp<SkTypeface> m_pTypeface;
-#endif
+                                     FontAntiAliasingMode anti_alias);
+
+  RetainPtr<CFX_Face> const face_;
+  std::map<ByteString, SizeToGlyphMap> size_map_;
+  std::map<PathMapKey, std::unique_ptr<CFX_Path>> path_map_;
+  std::map<WidthMapKey, int> width_map_;
 };
 
 #endif  //  CORE_FXGE_CFX_GLYPHCACHE_H_

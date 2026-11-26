@@ -10,6 +10,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <array>
 #include <memory>
 
 #include "core/fpdfapi/parser/cpdf_crypto_handler.h"
@@ -28,18 +29,14 @@ class CPDF_SecurityHandler final : public Retainable {
               const ByteString& password);
   void OnCreate(CPDF_Dictionary* pEncryptDict,
                 const CPDF_Array* pIdArray,
-                const ByteString& user_password,
-                const ByteString& owner_password);
-  void OnCreate(CPDF_Dictionary* pEncryptDict,
-                const CPDF_Array* pIdArray,
-                const ByteString& user_password);
+                const ByteString& password);
 
-  uint32_t GetPermissions() const;
+  // When `get_owner_perms` is true, returns full permissions if unlocked by
+  // owner.
+  uint32_t GetPermissions(bool get_owner_perms) const;
   bool IsMetadataEncrypted() const;
 
-  CPDF_CryptoHandler* GetCryptoHandler() const {
-    return m_pCryptoHandler.get();
-  }
+  CPDF_CryptoHandler* GetCryptoHandler() const { return crypto_handler_.get(); }
 
   // Take |password| and encode it, if necessary, based on the password encoding
   // conversion.
@@ -68,29 +65,23 @@ class CPDF_SecurityHandler final : public Retainable {
   bool CheckOwnerPassword(const ByteString& password);
   bool AES256_CheckPassword(const ByteString& password, bool bOwner);
   void AES256_SetPassword(CPDF_Dictionary* pEncryptDict,
-                          const ByteString& password,
-                          bool bOwner);
+                          const ByteString& password);
   void AES256_SetPerms(CPDF_Dictionary* pEncryptDict);
-  void OnCreateInternal(CPDF_Dictionary* pEncryptDict,
-                        const CPDF_Array* pIdArray,
-                        const ByteString& user_password,
-                        const ByteString& owner_password,
-                        bool bDefault);
   bool CheckSecurity(const ByteString& password);
 
   void InitCryptoHandler();
 
-  bool m_bOwnerUnlocked = false;
-  int m_Version = 0;
-  int m_Revision = 0;
-  uint32_t m_Permissions = 0;
-  size_t m_KeyLen = 0;
-  CPDF_CryptoHandler::Cipher m_Cipher = CPDF_CryptoHandler::Cipher::kNone;
-  PasswordEncodingConversion m_PasswordEncodingConversion = kUnknown;
-  ByteString m_FileId;
-  RetainPtr<const CPDF_Dictionary> m_pEncryptDict;
-  std::unique_ptr<CPDF_CryptoHandler> m_pCryptoHandler;
-  uint8_t m_EncryptKey[32] = {};
+  bool owner_unlocked_ = false;
+  int version_ = 0;
+  int revision_ = 0;
+  uint32_t permissions_ = 0;
+  size_t key_len_ = 0;
+  CPDF_CryptoHandler::Cipher cipher_ = CPDF_CryptoHandler::Cipher::kNone;
+  PasswordEncodingConversion password_encoding_conversion_ = kUnknown;
+  ByteString file_id_;
+  RetainPtr<const CPDF_Dictionary> encrypt_dict_;
+  std::unique_ptr<CPDF_CryptoHandler> crypto_handler_;
+  std::array<uint8_t, 32> encrypt_key_ = {};
 };
 
 #endif  // CORE_FPDFAPI_PARSER_CPDF_SECURITY_HANDLER_H_

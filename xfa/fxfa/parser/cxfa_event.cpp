@@ -57,8 +57,9 @@ XFA_Element CXFA_Event::GetEventType() const {
   CXFA_Node* pChild = GetFirstChild();
   while (pChild) {
     XFA_Element eType = pChild->GetElementType();
-    if (eType != XFA_Element::Extras)
+    if (eType != XFA_Element::Extras) {
       return eType;
+    }
 
     pChild = pChild->GetNextSibling();
   }
@@ -72,9 +73,3 @@ WideString CXFA_Event::GetRef() {
 CXFA_Script* CXFA_Event::GetScriptIfExists() {
   return GetChild<CXFA_Script>(0, XFA_Element::Script, false);
 }
-
-#ifdef PDF_XFA_ELEMENT_SUBMIT_ENABLED
-CXFA_Submit* CXFA_Event::GetSubmitIfExists() {
-  return GetChild<CXFA_Submit>(0, XFA_Element::Submit, false);
-}
-#endif  // PDF_XFA_ELEMENT_SUBMIT_ENABLED

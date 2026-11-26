@@ -6,18 +6,29 @@ import("//build/config/freetype/freetype.gni")
 import("../../pdfium.gni")
 import("../../testing/test.gni")
 
+if (pdf_enable_fontations) {
+  import("//build/rust/rust_static_library.gni")
+}
+
+if (pdf_enable_fontations) {
+  config("skrifa_cxx_config") {
+    include_dirs = [
+      "//core/fxge/skrifa/src",
+      "$root_gen_dir/core/fxge/skrifa/src",
+    ]
+  }
+}
+
 source_set("fxge") {
   sources = [
-    "agg/fx_agg_driver.cpp",
-    "agg/fx_agg_driver.h",
     "calculate_pitch.cpp",
     "calculate_pitch.h",
-    "cfx_cliprgn.cpp",
-    "cfx_cliprgn.h",
+    "cfx_charmap_resolver.cpp",
+    "cfx_charmap_resolver.h",
     "cfx_color.cpp",
     "cfx_color.h",
-    "cfx_defaultrenderdevice.cpp",
-    "cfx_defaultrenderdevice.h",
+    "cfx_cttgsubtable.cpp",
+    "cfx_cttgsubtable.h",
     "cfx_drawutils.cpp",
     "cfx_drawutils.h",
     "cfx_face.cpp",
@@ -27,8 +38,6 @@ source_set("fxge") {
     "cfx_folderfontinfo.h",
     "cfx_font.cpp",
     "cfx_font.h",
-    "cfx_fontcache.cpp",
-    "cfx_fontcache.h",
     "cfx_fontmapper.cpp",
     "cfx_fontmapper.h",
     "cfx_fontmgr.cpp",
@@ -47,13 +56,13 @@ source_set("fxge") {
     "cfx_path.h",
     "cfx_renderdevice.cpp",
     "cfx_renderdevice.h",
+    "cfx_standardfont.cpp",
+    "cfx_standardfont.h",
     "cfx_substfont.cpp",
     "cfx_substfont.h",
     "cfx_textrenderoptions.h",
-    "cfx_unicodeencoding.cpp",
-    "cfx_unicodeencoding.h",
-    "dib/cfx_bitmapcomposer.cpp",
-    "dib/cfx_bitmapcomposer.h",
+    "dib/blend.cpp",
+    "dib/blend.h",
     "dib/cfx_bitmapstorer.cpp",
     "dib/cfx_bitmapstorer.h",
     "dib/cfx_cmyk_to_srgb.cpp",
@@ -62,8 +71,6 @@ source_set("fxge") {
     "dib/cfx_dibbase.h",
     "dib/cfx_dibitmap.cpp",
     "dib/cfx_dibitmap.h",
-    "dib/cfx_imagerenderer.cpp",
-    "dib/cfx_imagerenderer.h",
     "dib/cfx_imagestretcher.cpp",
     "dib/cfx_imagestretcher.h",
     "dib/cfx_imagetransformer.cpp",
@@ -96,11 +103,9 @@ source_set("fxge") {
     "freetype/fx_freetype.h",
     "fx_font.cpp",
     "fx_font.h",
-    "render_defines.h",
+    "fx_fontencoding.h",
     "renderdevicedriver_iface.cpp",
     "renderdevicedriver_iface.h",
-    "scoped_font_transform.cpp",
-    "scoped_font_transform.h",
     "systemfontinfo_iface.h",
     "text_char_pos.cpp",
     "text_char_pos.h",
@@ -112,25 +117,28 @@ source_set("fxge") {
     "../../:pdfium_strict_config",
     "../../:pdfium_noshorten_config",
   ]
-
-  deps = [
-    "../../third_party:fx_agg",
-    "../fxcrt",
-  ]
-
+  deps = [ "../fxcrt" ]
   public_deps = []
+  defines = []
 
   if (is_component_build || use_system_freetype) {
     # ft_adobe_glyph_list is not exported from the Freetype shared library so we
     # need it defined in component builds and builds using system freetype.
-    defines = [ "DEFINE_PS_TABLES_DATA" ]
+    defines += [ "DEFINE_PS_TABLES_DATA" ]
   }
 
-  if (pdf_enable_xfa) {
+  if (pdf_use_agg) {
     sources += [
-      "cfx_unicodeencodingex.cpp",
-      "cfx_unicodeencodingex.h",
+      "agg/cfx_agg_bitmapcomposer.cpp",
+      "agg/cfx_agg_bitmapcomposer.h",
+      "agg/cfx_agg_cliprgn.cpp",
+      "agg/cfx_agg_cliprgn.h",
+      "agg/cfx_agg_devicedriver.cpp",
+      "agg/cfx_agg_devicedriver.h",
+      "agg/cfx_agg_imagerenderer.cpp",
+      "agg/cfx_agg_imagerenderer.h",
     ]
+    deps += [ "../../third_party:fx_agg" ]
   }
 
   if (pdf_use_skia) {
@@ -139,43 +147,47 @@ source_set("fxge") {
       "skia/fx_skia_device.cpp",
     ]
     public_deps += [ "//skia" ]
+
+    if (pdf_skia_font_manager_target != "") {
+      defines += [ "PDF_USE_SKIA_CUSTOM_FONT_MANAGER" ]
+      deps += [ pdf_skia_font_manager_target ]
+    }
+  }
+
+  if (pdf_enable_fontations) {
+    configs += [ ":skrifa_cxx_config" ]
+    deps += [
+      ":skrifa_cxx",
+      ":skrifa_cxx_cpp",
+      "//build/rust:cxx_cppdeps",
+    ]
   }
 
   if (is_android) {
     sources += [
-      "android/cfpf_skiadevicemodule.cpp",
-      "android/cfpf_skiadevicemodule.h",
-      "android/cfpf_skiafont.cpp",
-      "android/cfpf_skiafont.h",
-      "android/cfpf_skiafontmgr.cpp",
-      "android/cfpf_skiafontmgr.h",
-      "android/cfpf_skiapathfont.cpp",
-      "android/cfpf_skiapathfont.h",
       "android/cfx_androidfontinfo.cpp",
       "android/cfx_androidfontinfo.h",
       "android/fx_android_impl.cpp",
     ]
   }
 
-  if (is_linux || is_chromeos || is_fuchsia) {
+  if (is_linux || is_chromeos) {
     sources += [ "linux/fx_linux_impl.cpp" ]
   }
 
   if (is_mac) {
     sources += [
+      "apple/capple_platform.cpp",
+      "apple/capple_platform.h",
+      "apple/cquartz_2d.cpp",
+      "apple/cquartz_2d.h",
       "apple/fx_apple_impl.cpp",
-      "apple/fx_apple_platform.cpp",
-      "apple/fx_apple_platform.h",
-      "apple/fx_quartz_device.cpp",
-      "apple/fx_quartz_device.h",
     ]
     frameworks = [ "CoreGraphics.framework" ]
   }
 
   if (is_win) {
     sources += [
-      "cfx_windowsrenderdevice.cpp",
-      "cfx_windowsrenderdevice.h",
       "win32/cfx_psfonttracker.cpp",
       "win32/cfx_psfonttracker.h",
       "win32/cfx_psrenderer.cpp",
@@ -200,19 +212,67 @@ source_set("fxge") {
     configs -= [ "//build/config/win:lean_and_mean" ]
   }
 
+  if (pdf_enable_xfa) {
+    sources += [
+      "cfx_cttnametable.cpp",
+      "cfx_cttnametable.h",
+    ]
+  }
+
   visibility = [ "../../*" ]
+}
+
+if (pdf_enable_fontations) {
+  rust_static_library("skrifa_cxx") {
+    crate_name = "skrifa_cxx"
+    allow_unsafe = true
+    crate_root = "skrifa/src/main.rs"
+    sources = [ crate_root ]
+    cxx_bindings = [ crate_root ]
+    features = [ "agl" ]
+    deps = [
+      "//build/rust:cxx_cppdeps",
+      "//third_party/rust/read_fonts/v0_41:lib",
+      "//third_party/rust/skrifa/v0_44:lib",
+    ]
+    configs += [ ":skrifa_cxx_config" ]
+  }
+
+  source_set("skrifa_cxx_cpp") {
+    sources = [
+      "skrifa/src/outlines.cpp",
+      "skrifa/src/outlines.h",
+    ]
+    deps = [
+      ":skrifa_cxx",
+      "//build/rust:cxx_cppdeps",
+    ]
+    configs -= [ "//build/config/compiler:chromium_code" ]
+    configs += [
+      "//build/config/compiler:no_chromium_code",
+      ":skrifa_cxx_config",
+    ]
+    visibility = [ ":*" ]
+  }
 }
 
 pdfium_unittest_source_set("unittests") {
   sources = [
-    "cfx_defaultrenderdevice_unittest.cpp",
+    "cfx_color_unittest.cpp",
     "cfx_folderfontinfo_unittest.cpp",
+    "cfx_font_unittest.cpp",
     "cfx_fontmapper_unittest.cpp",
     "cfx_path_unittest.cpp",
+    "cfx_renderdevice_unittest.cpp",
+    "cfx_standardfont_unittest.cpp",
+    "cfx_substfont_unittest.cpp",
+    "dib/blend_unittest.cpp",
     "dib/cfx_cmyk_to_srgb_unittest.cpp",
     "dib/cfx_dibbase_unittest.cpp",
     "dib/cfx_dibitmap_unittest.cpp",
+    "dib/cfx_scanlinecompositor_unittest.cpp",
     "dib/cstretchengine_unittest.cpp",
+    "dib/fx_dib_unittest.cpp",
     "fx_font_unittest.cpp",
   ]
   deps = [
@@ -220,10 +280,31 @@ pdfium_unittest_source_set("unittests") {
     "../fpdfapi/page",
     "../fpdfapi/parser",
   ]
+  configs = []
   pdfium_root_dir = "../../"
 
   if (is_win) {
     sources += [ "win32/cfx_psrenderer_unittest.cpp" ]
+  }
+
+  # CFX_AndroidFontInfo contains cross-platform logic that can be tested on
+  # Linux without Android-specific APIs.
+  if (is_linux) {
+    sources += [
+      "android/cfx_androidfontinfo.cpp",
+      "android/cfx_androidfontinfo.h",
+      "android/cfx_androidfontinfo_unittest.cpp",
+    ]
+  }
+
+  if (pdf_enable_fontations) {
+    sources += [ "skrifa/fx_skrifa_unittest.cpp" ]
+    deps += [
+      ":skrifa_cxx",
+      ":skrifa_cxx_cpp",
+      "//build/rust:cxx_cppdeps",
+    ]
+    configs += [ ":skrifa_cxx_config" ]
   }
 }
 
@@ -240,14 +321,6 @@ pdfium_embeddertest_source_set("embeddertests") {
       "../fpdfapi/page",
       "../fpdfapi/render",
       "//skia",
-    ]
-  }
-
-  if (is_win) {
-    sources += [ "cfx_windowsrenderdevice_embeddertest.cpp" ]
-    deps += [
-      ":fxge",
-      "../fxcodec",
     ]
   }
 }

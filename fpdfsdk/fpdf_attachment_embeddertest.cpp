@@ -148,7 +148,7 @@ TEST_F(FPDFAttachmentEmbedderTest, AddAttachments) {
   EXPECT_FALSE(FPDFAttachment_SetFile(attachment, document(), nullptr, 10));
 
   // Set the new attachment's file.
-  constexpr char kContents1[] = "Hello!";
+  static constexpr char kContents1[] = "Hello!";
   EXPECT_TRUE(FPDFAttachment_SetFile(attachment, document(), kContents1,
                                      strlen(kContents1)));
   EXPECT_EQ(3, FPDFDoc_GetAttachmentCount(document()));
@@ -175,7 +175,7 @@ TEST_F(FPDFAttachmentEmbedderTest, AddAttachments) {
   file_name = GetFPDFWideString(L"z.txt");
   attachment = FPDFDoc_AddAttachment(document(), file_name.get());
   ASSERT_TRUE(attachment);
-  constexpr char kContents2[] = "World!";
+  static constexpr char kContents2[] = "World!";
   EXPECT_TRUE(FPDFAttachment_SetFile(attachment, document(), kContents2,
                                      strlen(kContents2)));
   EXPECT_EQ(4, FPDFDoc_GetAttachmentCount(document()));
@@ -209,18 +209,18 @@ TEST_F(FPDFAttachmentEmbedderTest, AddAttachmentsWithParams) {
   FPDF_ATTACHMENT attachment =
       FPDFDoc_AddAttachment(document(), file_name.get());
   ASSERT_TRUE(attachment);
-  constexpr char kContents[] = "Hello World!";
+  static constexpr char kContents[] = "Hello World!";
   EXPECT_TRUE(FPDFAttachment_SetFile(attachment, document(), kContents,
                                      strlen(kContents)));
 
   // Set the date to be an arbitrary value.
-  constexpr wchar_t kDateW[] = L"D:20170720161527-04'00'";
+  static constexpr wchar_t kDateW[] = L"D:20170720161527-04'00'";
   ScopedFPDFWideString ws_date = GetFPDFWideString(kDateW);
   EXPECT_TRUE(
       FPDFAttachment_SetStringValue(attachment, kDateKey, ws_date.get()));
 
   // Set the checksum to be an arbitrary value.
-  constexpr wchar_t kCheckSumW[] = L"<ABCDEF01234567899876543210FEDCBA>";
+  static constexpr wchar_t kCheckSumW[] = L"<ABCDEF01234567899876543210FEDCBA>";
   ScopedFPDFWideString ws_checksum = GetFPDFWideString(kCheckSumW);
   EXPECT_TRUE(FPDFAttachment_SetStringValue(attachment, kChecksumKey,
                                             ws_checksum.get()));
@@ -288,7 +288,7 @@ TEST_F(FPDFAttachmentEmbedderTest, AddAttachmentsToFileWithNoAttachments) {
   ASSERT_TRUE(attachment);
 
   // Set the new attachment's file.
-  constexpr char kContents1[] = "Hello!";
+  static constexpr char kContents1[] = "Hello!";
   EXPECT_TRUE(FPDFAttachment_SetFile(attachment, document(), kContents1,
                                      strlen(kContents1)));
   EXPECT_EQ(1, FPDFDoc_GetAttachmentCount(document()));
@@ -315,7 +315,7 @@ TEST_F(FPDFAttachmentEmbedderTest, AddAttachmentsToFileWithNoAttachments) {
   file_name = GetFPDFWideString(L"z.txt");
   attachment = FPDFDoc_AddAttachment(document(), file_name.get());
   ASSERT_TRUE(attachment);
-  constexpr char kContents2[] = "World!";
+  static constexpr char kContents2[] = "World!";
   EXPECT_TRUE(FPDFAttachment_SetFile(attachment, document(), kContents2,
                                      strlen(kContents2)));
   EXPECT_EQ(2, FPDFDoc_GetAttachmentCount(document()));
@@ -337,6 +337,37 @@ TEST_F(FPDFAttachmentEmbedderTest, AddAttachmentsToFileWithNoAttachments) {
                                      length_bytes, &actual_length_bytes));
   ASSERT_EQ(6u, actual_length_bytes);
   EXPECT_EQ(std::string(kContents2), std::string(content_buf.data(), 6));
+}
+
+TEST_F(FPDFAttachmentEmbedderTest, AddAttachmentWithNonAsciiStringValue) {
+  ASSERT_TRUE(OpenDocument("hello_world.pdf"));
+  ScopedPage page = LoadScopedPage(0);
+  ASSERT_TRUE(page);
+
+  // Add a new attachment to the document.
+  ScopedFPDFWideString file_name = GetFPDFWideString(L"attachment.txt");
+  FPDF_ATTACHMENT attachment =
+      FPDFDoc_AddAttachment(document(), file_name.get());
+  ASSERT_TRUE(attachment);
+
+  static constexpr char kContents[] = "Test Contents";
+  EXPECT_TRUE(FPDFAttachment_SetFile(attachment, document(), kContents,
+                                     strlen(kContents)));
+
+  // Then add a non-ASCII string.
+  static constexpr wchar_t kData[] = L"\xf6\xe4";
+  static constexpr char kTestKey[] = "test";
+  ScopedFPDFWideString text = GetFPDFWideString(kData);
+  EXPECT_TRUE(FPDFAttachment_SetStringValue(attachment, kTestKey, text.get()));
+
+  // Read back the string value. It should be `kData`.
+  static constexpr size_t kBufSize = 6;
+  std::vector<FPDF_WCHAR> buf = GetFPDFWideStringBuffer(kBufSize);
+  unsigned long length_bytes =
+      FPDFAttachment_GetStringValue(attachment, kTestKey, buf.data(), kBufSize);
+
+  EXPECT_EQ(kBufSize, length_bytes);
+  EXPECT_EQ(kData, GetPlatformWString(buf.data()));
 }
 
 TEST_F(FPDFAttachmentEmbedderTest, DeleteAttachment) {
@@ -365,4 +396,133 @@ TEST_F(FPDFAttachmentEmbedderTest, DeleteAttachment) {
   buf = GetFPDFWideStringBuffer(length_bytes);
   EXPECT_EQ(26u, FPDFAttachment_GetName(attachment, buf.data(), length_bytes));
   EXPECT_EQ(L"attached.pdf", GetPlatformWString(buf.data()));
+}
+
+TEST_F(FPDFAttachmentEmbedderTest, GetStringValueForChecksumNotString) {
+  ASSERT_TRUE(OpenDocument("embedded_attachments_invalid_types.pdf"));
+  EXPECT_EQ(2, FPDFDoc_GetAttachmentCount(document()));
+
+  FPDF_ATTACHMENT attachment = FPDFDoc_GetAttachment(document(), 0);
+  ASSERT_TRUE(attachment);
+
+  // The checksum key is a name, which violates the spec. This will still return
+  // the value, but should not crash.
+  static constexpr unsigned long kExpectedLength = 8u;
+  ASSERT_EQ(kExpectedLength, FPDFAttachment_GetStringValue(
+                                 attachment, kChecksumKey, nullptr, 0));
+  std::vector<FPDF_WCHAR> buf = GetFPDFWideStringBuffer(kExpectedLength);
+  EXPECT_EQ(kExpectedLength,
+            FPDFAttachment_GetStringValue(attachment, kChecksumKey, buf.data(),
+                                          kExpectedLength));
+  EXPECT_EQ(L"Bad", GetPlatformWString(buf.data()));
+}
+
+TEST_F(FPDFAttachmentEmbedderTest, GetStringValueForNotString) {
+  ASSERT_TRUE(OpenDocument("embedded_attachments_invalid_types.pdf"));
+  EXPECT_EQ(2, FPDFDoc_GetAttachmentCount(document()));
+
+  FPDF_ATTACHMENT attachment = FPDFDoc_GetAttachment(document(), 1);
+  ASSERT_TRUE(attachment);
+
+  // The checksum key is a stream, while the API requires a string or name.
+  static constexpr unsigned long kExpectedLength = 2u;
+  ASSERT_EQ(kExpectedLength, FPDFAttachment_GetStringValue(
+                                 attachment, kChecksumKey, nullptr, 0));
+  std::vector<FPDF_WCHAR> buf = GetFPDFWideStringBuffer(kExpectedLength);
+  EXPECT_EQ(kExpectedLength,
+            FPDFAttachment_GetStringValue(attachment, kChecksumKey, buf.data(),
+                                          kExpectedLength));
+  EXPECT_EQ(L"", GetPlatformWString(buf.data()));
+}
+
+TEST_F(FPDFAttachmentEmbedderTest, GetSubtype) {
+  ASSERT_TRUE(OpenDocument("embedded_attachments.pdf"));
+  FPDF_ATTACHMENT attachment = FPDFDoc_GetAttachment(document(), 0);
+  ASSERT_TRUE(attachment);
+
+  // Test getting Subtype (MIME type)
+  constexpr char kExpectedSubtype[] = "text/plain";
+  unsigned long length = FPDFAttachment_GetSubtype(attachment, nullptr, 0);
+  ASSERT_EQ(2u * (strlen(kExpectedSubtype) + 1), length);
+
+  std::vector<FPDF_WCHAR> buf = GetFPDFWideStringBuffer(length);
+  EXPECT_EQ(length, FPDFAttachment_GetSubtype(attachment, buf.data(), length));
+  EXPECT_EQ(kExpectedSubtype, GetPlatformString(buf.data()));
+
+  // Test with buffer too small
+  std::vector<FPDF_WCHAR> small_buf(length - 1);
+  const FPDF_WCHAR kPattern = 0xDEAD;
+  std::ranges::fill(small_buf, kPattern);
+  EXPECT_EQ(length, FPDFAttachment_GetSubtype(attachment, small_buf.data(),
+                                              length - 1));
+  EXPECT_THAT(small_buf, testing::Each(kPattern));
+}
+
+TEST_F(FPDFAttachmentEmbedderTest, GetSubtypeInvalid) {
+  ASSERT_TRUE(OpenDocument("embedded_attachments.pdf"));
+  FPDF_ATTACHMENT attachment = FPDFDoc_GetAttachment(document(), 0);
+  ASSERT_TRUE(attachment);
+
+  std::vector<FPDF_WCHAR> buf(1);
+  EXPECT_EQ(0u, FPDFAttachment_GetSubtype(nullptr, buf.data(), 1));
+
+  constexpr char kExpectedSubtype[] = "text/plain";
+  EXPECT_EQ(2u * (strlen(kExpectedSubtype) + 1),
+            FPDFAttachment_GetSubtype(attachment, nullptr, 10));
+}
+
+TEST_F(FPDFAttachmentEmbedderTest, ReadAttachmentDescription) {
+  ASSERT_TRUE(OpenDocument("embedded_attachments_with_desc.pdf"));
+
+  FPDF_ATTACHMENT valid_attachment = FPDFDoc_GetAttachment(document(), 0);
+  FPDF_ATTACHMENT desc_absent = FPDFDoc_GetAttachment(document(), 1);
+  FPDF_ATTACHMENT numeric_desc = FPDFDoc_GetAttachment(document(), 2);
+  FPDF_ATTACHMENT empty_desc = FPDFDoc_GetAttachment(document(), 3);
+  ASSERT_TRUE(valid_attachment);
+  ASSERT_TRUE(desc_absent);
+  ASSERT_TRUE(empty_desc);
+  ASSERT_TRUE(numeric_desc);
+
+  std::vector<FPDF_WCHAR> buf(128);
+  constexpr char kExpectedValue[] = "Hello, World!";
+
+  // Buf is not filled if it is too small, but the needed buf size is returned.
+  EXPECT_EQ(2u * std::size(kExpectedValue),
+            FPDFAttachment_GetDescription(valid_attachment, buf.data(), 3));
+  EXPECT_EQ("", GetPlatformString(buf.data()));
+
+  EXPECT_EQ(
+      2u * std::size(kExpectedValue),
+      FPDFAttachment_GetDescription(valid_attachment, buf.data(), buf.size()));
+  EXPECT_EQ(kExpectedValue, GetPlatformString(buf.data()));
+
+  EXPECT_EQ(2u,
+            FPDFAttachment_GetDescription(desc_absent, buf.data(), buf.size()));
+  EXPECT_EQ("", GetPlatformString(buf.data()));
+
+  EXPECT_EQ(
+      2u, FPDFAttachment_GetDescription(numeric_desc, buf.data(), buf.size()));
+  EXPECT_EQ("", GetPlatformString(buf.data()));
+
+  EXPECT_EQ(2u,
+            FPDFAttachment_GetDescription(empty_desc, buf.data(), buf.size()));
+  EXPECT_EQ("", GetPlatformString(buf.data()));
+}
+
+TEST_F(FPDFAttachmentEmbedderTest, WriteAttachmentDescription) {
+  ASSERT_TRUE(OpenDocument("embedded_attachments_with_desc.pdf"));
+
+  FPDF_ATTACHMENT attachment = FPDFDoc_GetAttachment(document(), 0);
+  ASSERT_TRUE(attachment);
+
+  std::vector<FPDF_WCHAR> buf(128);
+  static constexpr wchar_t kTestValue[] = L"\xFCber";
+  static constexpr size_t kTestLength = 6u;
+  ScopedFPDFWideString test_value = GetFPDFWideString(kTestValue);
+
+  EXPECT_TRUE(FPDFAttachment_SetDescription(attachment, test_value.get()));
+
+  EXPECT_EQ(kTestLength,
+            FPDFAttachment_GetDescription(attachment, buf.data(), buf.size()));
+  EXPECT_EQ(kTestValue, GetPlatformWString(buf.data()));
 }

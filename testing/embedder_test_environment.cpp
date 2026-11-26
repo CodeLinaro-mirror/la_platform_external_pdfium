@@ -6,10 +6,11 @@
 
 #include <ostream>
 
+#include "core/fxcrt/check.h"
+#include "core/fxcrt/compiler_specific.h"
 #include "core/fxcrt/fx_system.h"
 #include "public/fpdfview.h"
 #include "testing/command_line_helpers.h"
-#include "third_party/base/check.h"
 
 #ifdef PDF_ENABLE_V8
 #include "testing/v8_test_environment.h"
@@ -38,22 +39,25 @@ EmbedderTestEnvironment* EmbedderTestEnvironment::GetInstance() {
 }
 
 void EmbedderTestEnvironment::SetUp() {
-  FPDF_LIBRARY_CONFIG config;
-  config.version = 4;
-  config.m_pUserFontPaths = nullptr;
-  config.m_v8EmbedderSlot = 0;
-  config.m_pPlatform = nullptr;
-
-  config.m_pUserFontPaths = test_fonts_.font_paths();
+  FPDF_LIBRARY_CONFIG config = {
+      .version = version_,
+      .m_pUserFontPaths = test_fonts_.font_paths(),
 
 #ifdef PDF_ENABLE_V8
-  config.m_pIsolate = V8TestEnvironment::GetInstance()->isolate();
-  config.m_pPlatform = V8TestEnvironment::GetInstance()->platform();
+      .m_pIsolate = V8TestEnvironment::GetInstance()->isolate(),
+      .m_v8EmbedderSlot = 0,
+      .m_pPlatform = V8TestEnvironment::GetInstance()->platform(),
 #else   // PDF_ENABLE_V8
-  config.m_pIsolate = nullptr;
-  config.m_pPlatform = nullptr;
+      .m_pIsolate = nullptr,
+      .m_v8EmbedderSlot = 0,
+      .m_pPlatform = nullptr,
 #endif  // PDF_ENABLE_V8
-  config.m_RendererType = renderer_type_;
+
+      .m_RendererType = renderer_type_,
+      .m_FontLibraryType = fontations_ ? FPDF_FONTBACKENDTYPE_FONTATIONS
+                                       : FPDF_FONTBACKENDTYPE_FREETYPE,
+      .m_BrotliEnabled = brotli_enabled_,
+  };
 
   FPDF_InitLibraryWithConfig(&config);
 
@@ -65,8 +69,10 @@ void EmbedderTestEnvironment::TearDown() {
 }
 
 void EmbedderTestEnvironment::AddFlags(int argc, char** argv) {
-  for (int i = 1; i < argc; ++i)
-    AddFlag(argv[i]);
+  for (int i = 1; i < argc; ++i) {
+    AddFlag(UNSAFE_TODO(argv[i]));
+  }
+  CHECK(CheckFlags());
 }
 
 void EmbedderTestEnvironment::AddFlag(const std::string& flag) {
@@ -74,7 +80,8 @@ void EmbedderTestEnvironment::AddFlag(const std::string& flag) {
     write_pngs_ = true;
     return;
   }
-#if defined(_SKIA_SUPPORT_)
+
+#if defined(PDF_USE_SKIA)
   std::string value;
   if (ParseSwitchKeyValue(flag, "--use-renderer=", &value)) {
     if (value == "agg") {
@@ -87,7 +94,19 @@ void EmbedderTestEnvironment::AddFlag(const std::string& flag) {
     }
     return;
   }
-#endif  // defined(_SKIA_SUPPORT_)
+  if (flag == "--fontations") {
+    fontations_ = true;
+    return;
+  }
+#endif  // defined(PDF_USE_SKIA)
 
   std::cerr << "Unknown flag: " << flag << "\n";
+}
+
+bool EmbedderTestEnvironment::CheckFlags() {
+  if (fontations_ && renderer_type_ != FPDF_RENDERERTYPE_SKIA) {
+    std::cerr << "--fontations requires --use-renderer=skia as well.\n";
+    return false;
+  }
+  return true;
 }

@@ -6,87 +6,102 @@
 
 #include "core/fpdfapi/render/cpdf_devicebuffer.h"
 
+#include <utility>
+
 #include "build/build_config.h"
 #include "core/fpdfapi/page/cpdf_pageobject.h"
 #include "core/fpdfapi/parser/cpdf_dictionary.h"
-#include "core/fpdfapi/render/cpdf_rendercontext.h"
 #include "core/fpdfapi/render/cpdf_renderoptions.h"
-#include "core/fxge/cfx_defaultrenderdevice.h"
 #include "core/fxge/cfx_renderdevice.h"
 #include "core/fxge/dib/cfx_dibitmap.h"
 #include "core/fxge/dib/fx_dib.h"
 
-namespace {
-
-#if BUILDFLAG(IS_APPLE)
-constexpr bool kScaleDeviceBuffer = false;
+#if BUILDFLAG(IS_WIN)
+#include "core/fpdfapi/render/cpdf_rendercontext.h"
 #else
-constexpr bool kScaleDeviceBuffer = true;
+#include "core/fxcrt/notreached.h"
 #endif
-
-}  // namespace
 
 // static
 CFX_Matrix CPDF_DeviceBuffer::CalculateMatrix(CFX_RenderDevice* pDevice,
                                               const FX_RECT& rect,
-                                              int max_dpi,
-                                              bool scale) {
+                                              int max_dpi) {
   CFX_Matrix matrix;
   matrix.Translate(-rect.left, -rect.top);
-  if (scale) {
-    int horz_size = pDevice->GetDeviceCaps(FXDC_HORZ_SIZE);
-    int vert_size = pDevice->GetDeviceCaps(FXDC_VERT_SIZE);
-    if (horz_size && vert_size && max_dpi) {
-      int dpih =
-          pDevice->GetDeviceCaps(FXDC_PIXEL_WIDTH) * 254 / (horz_size * 10);
-      int dpiv =
-          pDevice->GetDeviceCaps(FXDC_PIXEL_HEIGHT) * 254 / (vert_size * 10);
-      if (dpih > max_dpi)
-        matrix.Scale(static_cast<float>(max_dpi) / dpih, 1.0f);
-      if (dpiv > max_dpi)
-        matrix.Scale(1.0f, static_cast<float>(max_dpi) / dpiv);
+#if BUILDFLAG(IS_WIN)
+  int horz_size = pDevice->GetHorzSize();
+  int vert_size = pDevice->GetVertSize();
+  if (horz_size && vert_size && max_dpi) {
+    int dpih = pDevice->GetWidth() * 254 / (horz_size * 10);
+    int dpiv = pDevice->GetHeight() * 254 / (vert_size * 10);
+    if (dpih > max_dpi) {
+      matrix.Scale(static_cast<float>(max_dpi) / dpih, 1.0f);
+    }
+    if (dpiv > max_dpi) {
+      matrix.Scale(1.0f, static_cast<float>(max_dpi) / dpiv);
     }
   }
+#endif  // BUILDFLAG(IS_WIN)
   return matrix;
 }
 
-CPDF_DeviceBuffer::CPDF_DeviceBuffer(CPDF_RenderContext* pContext,
+CPDF_DeviceBuffer::CPDF_DeviceBuffer(CPDF_RenderContext* context,
                                      CFX_RenderDevice* pDevice,
                                      const FX_RECT& rect,
                                      const CPDF_PageObject* pObj,
                                      int max_dpi)
-    : m_pDevice(pDevice),
-      m_pContext(pContext),
-      m_pObject(pObj),
-      m_pBitmap(pdfium::MakeRetain<CFX_DIBitmap>()),
-      m_Rect(rect),
-      m_Matrix(CalculateMatrix(pDevice, rect, max_dpi, kScaleDeviceBuffer)) {}
+    : device_(pDevice),
+#if BUILDFLAG(IS_WIN)
+      context_(context),
+#endif
+      object_(pObj),
+      bitmap_(pdfium::MakeRetain<CFX_DIBitmap>()),
+      rect_(rect),
+      matrix_(CalculateMatrix(pDevice, rect, max_dpi)) {
+}
 
 CPDF_DeviceBuffer::~CPDF_DeviceBuffer() = default;
 
-bool CPDF_DeviceBuffer::Initialize() {
+RetainPtr<CFX_DIBitmap> CPDF_DeviceBuffer::Initialize() {
   FX_RECT bitmap_rect =
-      m_Matrix.TransformRect(CFX_FloatRect(m_Rect)).GetOuterRect();
-  return m_pBitmap->Create(bitmap_rect.Width(), bitmap_rect.Height(),
-                           FXDIB_Format::kArgb);
+      matrix_.TransformRect(CFX_FloatRect(rect_)).GetOuterRect();
+  // TODO(crbug.com/355630557): Consider adding support for
+  // `FXDIB_Format::kBgraPremul`
+  if (!bitmap_->Create(bitmap_rect.Width(), bitmap_rect.Height(),
+                       FXDIB_Format::kBgra)) {
+    return nullptr;
+  }
+  return bitmap_;
 }
 
 void CPDF_DeviceBuffer::OutputToDevice() {
-  if (m_pDevice->GetDeviceCaps(FXDC_RENDER_CAPS) & FXRC_GET_BITS) {
-    if (m_Matrix.a == 1.0f && m_Matrix.d == 1.0f) {
-      m_pDevice->SetDIBits(m_pBitmap, m_Rect.left, m_Rect.top);
-    } else {
-      m_pDevice->StretchDIBits(m_pBitmap, m_Rect.left, m_Rect.top,
-                               m_Rect.Width(), m_Rect.Height());
+  if (device_->RenderCapGetBits()) {
+    if (matrix_.a == 1.0f && matrix_.d == 1.0f) {
+      device_->SetDIBits(bitmap_, rect_.left, rect_.top);
+      return;
     }
+
+#if BUILDFLAG(IS_WIN)
+    device_->StretchDIBits(bitmap_, rect_.left, rect_.top, rect_.Width(),
+                           rect_.Height());
+    return;
+#else
+    NOTREACHED();
+#endif
+  }
+
+#if BUILDFLAG(IS_WIN)
+  auto buffer = pdfium::MakeRetain<CFX_DIBitmap>();
+  if (!device_->CreateCompatibleBitmap(buffer, bitmap_->GetWidth(),
+                                       bitmap_->GetHeight())) {
     return;
   }
-  auto pBuffer = pdfium::MakeRetain<CFX_DIBitmap>();
-  m_pDevice->CreateCompatibleBitmap(pBuffer, m_pBitmap->GetWidth(),
-                                    m_pBitmap->GetHeight());
-  m_pContext->GetBackground(pBuffer, m_pObject, nullptr, m_Matrix);
-  pBuffer->CompositeBitmap(0, 0, pBuffer->GetWidth(), pBuffer->GetHeight(),
-                           m_pBitmap, 0, 0, BlendMode::kNormal, nullptr, false);
-  m_pDevice->StretchDIBits(pBuffer, m_Rect.left, m_Rect.top, m_Rect.Width(),
-                           m_Rect.Height());
+  context_->GetBackgroundToBitmap(buffer, object_, matrix_);
+  buffer->CompositeBitmap(0, 0, buffer->GetWidth(), buffer->GetHeight(),
+                          bitmap_, 0, 0, BlendMode::kNormal);
+  device_->StretchDIBits(std::move(buffer), rect_.left, rect_.top,
+                         rect_.Width(), rect_.Height());
+#else
+  NOTREACHED();
+#endif
 }

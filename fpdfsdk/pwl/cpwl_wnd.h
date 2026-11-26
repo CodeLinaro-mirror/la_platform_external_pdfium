@@ -10,6 +10,7 @@
 #include <memory>
 #include <vector>
 
+#include "core/fxcrt/cfx_bidi_resolver.h"
 #include "core/fxcrt/cfx_timer.h"
 #include "core/fxcrt/mask.h"
 #include "core/fxcrt/observed_ptr.h"
@@ -26,49 +27,7 @@ class CPWL_ScrollBar;
 class IPVT_FontMap;
 struct PWL_SCROLL_INFO;
 
-// window styles
-#define PWS_BORDER 0x40000000L
-#define PWS_BACKGROUND 0x20000000L
-#define PWS_VSCROLL 0x08000000L
-#define PWS_VISIBLE 0x04000000L
-#define PWS_READONLY 0x01000000L
-#define PWS_AUTOFONTSIZE 0x00800000L
-#define PWS_AUTOTRANSPARENT 0x00400000L
-#define PWS_NOREFRESHCLIP 0x00200000L
-
-// edit and label styles
-#define PES_MULTILINE 0x0001L
-#define PES_PASSWORD 0x0002L
-#define PES_LEFT 0x0004L
-#define PES_RIGHT 0x0008L
-#define PES_MIDDLE 0x0010L
-#define PES_TOP 0x0020L
-#define PES_CENTER 0x0080L
-#define PES_CHARARRAY 0x0100L
-#define PES_AUTOSCROLL 0x0200L
-#define PES_AUTORETURN 0x0400L
-#define PES_UNDO 0x0800L
-#define PES_RICH 0x1000L
-#define PES_TEXTOVERFLOW 0x4000L
-
-// listbox styles
-#define PLBS_MULTIPLESEL 0x0001L
-#define PLBS_HOVERSEL 0x0008L
-
-// combobox styles
-#define PCBS_ALLOWCUSTOMTEXT 0x0001L
-
 struct CPWL_Dash {
-  CPWL_Dash() : nDash(0), nGap(0), nPhase(0) {}
-  CPWL_Dash(int32_t dash, int32_t gap, int32_t phase)
-      : nDash(dash), nGap(gap), nPhase(phase) {}
-
-  void Reset() {
-    nDash = 0;
-    nGap = 0;
-    nPhase = 0;
-  }
-
   int32_t nDash;
   int32_t nGap;
   int32_t nPhase;
@@ -76,6 +35,37 @@ struct CPWL_Dash {
 
 class CPWL_Wnd : public Observable {
  public:
+  enum class Styles : uint32_t {
+    // window styles
+    kWindowBorder = 0x40000000L,
+    kWindowBackground = 0x20000000L,
+    kWindowVScroll = 0x08000000L,
+    kWindowVisible = 0x04000000L,
+    kWindowReadOnly = 0x01000000L,
+    kWindowAutoFontSize = 0x00800000L,
+    kWindowAutoTransparent = 0x00400000L,
+    kWindowNoRefreshClip = 0x00200000L,
+    // edit and label styles
+    kEditMultiline = 0x0001L,
+    kEditPassword = 0x0002L,
+    kEditLeft = 0x0004L,
+    kEditRight = 0x0008L,
+    kEditMiddle = 0x0010L,
+    kEditTop = 0x0020L,
+    kEditCenter = 0x0080L,
+    kEditCharArray = 0x0100L,
+    kEditAutoScroll = 0x0200L,
+    kEditAutoReturn = 0x0400L,
+    kEditUndo = 0x0800L,
+    kEditRich = 0x1000L,
+    kEditTextOverflow = 0x4000L,
+    // listbox styles
+    kListboxMultipleSel = 0x0001L,
+    kListboxHoverSel = 0x0008L,
+    // combobox styles
+    kComboboxAllowCustomText = 0x0001L,
+  };
+
   static const CFX_Color kDefaultBlackColor;
   static const CFX_Color kDefaultWhiteColor;
 
@@ -105,11 +95,11 @@ class CPWL_Wnd : public Observable {
     CFX_FloatRect rcRectWnd;
     ObservedPtr<CFX_Timer::HandlerIface> const pTimerHandler;
     UnownedPtr<IPWL_FillerNotify> const pFillerNotify;
-    UnownedPtr<IPVT_FontMap> pFontMap;
+    UnownedPtr<IPVT_FontMap> font_map;
     ObservedPtr<ProviderIface> pProvider;
 
     // Optional:
-    uint32_t dwFlags = 0;
+    Mask<Styles> dwFlags;
     CFX_Color sBackgroundColor;
     BorderStyle nBorderStyle = BorderStyle::kSolid;
     int32_t dwBorderWidth = 1;
@@ -170,6 +160,8 @@ class CPWL_Wnd : public Observable {
   [[nodiscard]] virtual bool SetVisible(bool bVisible);
   virtual void SetFontSize(float fFontSize);
   virtual float GetFontSize() const;
+  virtual void SetTextDirection(
+      CFX_BidiResolver::ParagraphDirection direction) {}
 
   virtual WideString GetText();
   virtual WideString GetSelectedText();
@@ -201,13 +193,13 @@ class CPWL_Wnd : public Observable {
   int32_t GetBorderWidth() const;
   CFX_FloatRect GetWindowRect() const;
 
-  bool IsVisible() const { return m_bVisible; }
-  bool HasFlag(uint32_t dwFlags) const;
-  void RemoveFlag(uint32_t dwFlags);
+  bool IsVisible() const { return visible_; }
+  bool HasFlag(Styles flag) const;
+  void RemoveFlag(Styles flag);
   void SetClipRect(const CFX_FloatRect& rect);
 
   IPWL_FillerNotify::PerWindowData* GetAttachedData() const {
-    return m_pAttachedData.get();
+    return attached_data_.get();
   }
   std::unique_ptr<IPWL_FillerNotify::PerWindowData> CloneAttachedData() const;
   std::vector<UnownedPtr<CPWL_Wnd>> GetAncestors();
@@ -234,19 +226,19 @@ class CPWL_Wnd : public Observable {
   virtual void OnCreated();
   virtual void OnDestroy();
 
-  bool IsValid() const { return m_bCreated; }
-  CreateParams* GetCreationParams() { return &m_CreationParams; }
+  bool IsValid() const { return created_; }
+  CreateParams* GetCreationParams() { return &creation_params_; }
   ProviderIface* GetProvider() const {
-    return m_CreationParams.pProvider.Get();
+    return creation_params_.pProvider.Get();
   }
   CFX_Timer::HandlerIface* GetTimerHandler() const {
-    return m_CreationParams.pTimerHandler.Get();
+    return creation_params_.pTimerHandler.Get();
   }
   IPWL_FillerNotify* GetFillerNotify() const {
-    return m_CreationParams.pFillerNotify;
+    return creation_params_.pFillerNotify;
   }
 
-  CPWL_Wnd* GetParentWindow() const { return m_pParent; }
+  CPWL_Wnd* GetParentWindow() const { return parent_; }
   CPWL_ScrollBar* GetVScrollBar() const;
 
   // Returns |true| iff this instance is still allocated.
@@ -271,7 +263,7 @@ class CPWL_Wnd : public Observable {
   CFX_PointF GetCenterPoint() const;
   const CFX_FloatRect& GetClipRect() const;
 
-  IPVT_FontMap* GetFontMap() const { return m_CreationParams.pFontMap; }
+  IPVT_FontMap* GetFontMap() const { return creation_params_.font_map; }
 
  private:
   void DrawChildAppearance(CFX_RenderDevice* pDevice,
@@ -286,15 +278,15 @@ class CPWL_Wnd : public Observable {
   void DestroySharedCaptureFocusState();
   SharedCaptureFocusState* GetSharedCaptureFocusState() const;
 
-  CreateParams m_CreationParams;
-  std::unique_ptr<IPWL_FillerNotify::PerWindowData> m_pAttachedData;
-  UnownedPtr<CPWL_Wnd> m_pParent;
-  std::vector<std::unique_ptr<CPWL_Wnd>> m_Children;
-  UnownedPtr<CPWL_ScrollBar> m_pVScrollBar;
-  CFX_FloatRect m_rcWindow;
-  CFX_FloatRect m_rcClip;
-  bool m_bCreated = false;
-  bool m_bVisible = false;
+  CreateParams creation_params_;
+  std::unique_ptr<IPWL_FillerNotify::PerWindowData> attached_data_;
+  UnownedPtr<CPWL_Wnd> parent_;
+  std::vector<std::unique_ptr<CPWL_Wnd>> children_;
+  UnownedPtr<CPWL_ScrollBar> vscroll_bar_;
+  CFX_FloatRect window_rect_;
+  CFX_FloatRect clip_rect_;
+  bool created_ = false;
+  bool visible_ = false;
 };
 
 #endif  // FPDFSDK_PWL_CPWL_WND_H_

@@ -14,13 +14,15 @@
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   static constexpr size_t kParameterSize = sizeof(uint32_t) + sizeof(wchar_t);
-  if (size <= kParameterSize)
+  if (size <= kParameterSize) {
     return 0;
+  }
 
   // Limit data size to prevent fuzzer timeout.
   static constexpr size_t kMaxDataSize = 256 * 1024;
-  if (size > kParameterSize + kMaxDataSize)
+  if (size > kParameterSize + kMaxDataSize) {
     return 0;
+  }
 
   FuzzedDataProvider data_provider(data, size);
   uint32_t charcode_to_lookup = data_provider.ConsumeIntegral<uint32_t>();
@@ -28,8 +30,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
 
   std::vector<uint8_t> remaining =
       data_provider.ConsumeRemainingBytes<uint8_t>();
-  auto stream = pdfium::MakeRetain<CPDF_Stream>();
-  stream->SetData(remaining);
+  auto stream = pdfium::MakeRetain<CPDF_Stream>(remaining);
 
   auto to_unicode_map = std::make_unique<CPDF_ToUnicodeMap>(std::move(stream));
   to_unicode_map->Lookup(charcode_to_lookup);

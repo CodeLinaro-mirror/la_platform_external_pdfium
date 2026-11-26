@@ -10,6 +10,8 @@
 #include "xfa/fwl/cfwl_event.h"
 #include "xfa/fwl/cfwl_widget.h"
 
+namespace pdfium {
+
 #define FWL_STYLEEXT_CKB_3State (1L << 6)
 #define FWL_STYLEEXT_CKB_RadioButton (1L << 7)
 #define FWL_STYLEEXT_CKB_SignShapeCheck 0
@@ -19,12 +21,6 @@
 #define FWL_STYLEEXT_CKB_SignShapeSquare (4L << 10)
 #define FWL_STYLEEXT_CKB_SignShapeStar (5L << 10)
 #define FWL_STYLEEXT_CKB_SignShapeMask (7L << 10)
-#define FWL_STATE_CKB_Hovered (1 << FWL_STATE_WGT_MAX)
-#define FWL_STATE_CKB_Pressed (1 << (FWL_STATE_WGT_MAX + 1))
-#define FWL_STATE_CKB_Unchecked 0
-#define FWL_STATE_CKB_Checked (1 << (FWL_STATE_WGT_MAX + 2))
-#define FWL_STATE_CKB_Neutral (2 << (FWL_STATE_WGT_MAX + 2))
-#define FWL_STATE_CKB_CheckMask (3L << (FWL_STATE_WGT_MAX + 2))
 
 class CFWL_MessageKey;
 class CFWL_MessageMouse;
@@ -62,14 +58,19 @@ class CFWL_CheckBox final : public CFWL_Widget {
   void OnMouseLeave();
   void OnKeyDown(CFWL_MessageKey* pMsg);
 
-  CFX_RectF m_ClientRect;
-  CFX_RectF m_BoxRect;
-  CFX_RectF m_CaptionRect;
-  CFX_RectF m_FocusRect;
-  FDE_TextStyle m_TTOStyles;
-  FDE_TextAlignment m_iTTOAlign = FDE_TextAlignment::kCenter;
-  bool m_bBtnDown = false;
-  float m_fBoxHeight = 16.0f;
+  CFX_RectF client_rect_;
+  CFX_RectF box_rect_;
+  CFX_RectF caption_rect_;
+  CFX_RectF focus_rect_;
+  FDE_TextStyle tto_styles_;
+  FDE_TextAlignment tto_align_ = FDE_TextAlignment::kCenter;
+  bool btn_down_ = false;
+  float box_height_ = 16.0f;
 };
+
+}  // namespace pdfium
+
+// TODO(crbug.com/42271761): Remove.
+using pdfium::CFWL_CheckBox;
 
 #endif  // XFA_FWL_CFWL_CHECKBOX_H_

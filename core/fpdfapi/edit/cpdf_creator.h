@@ -7,11 +7,14 @@
 #ifndef CORE_FPDFAPI_EDIT_CPDF_CREATOR_H_
 #define CORE_FPDFAPI_EDIT_CPDF_CREATOR_H_
 
+#include <stdint.h>
+
 #include <map>
 #include <memory>
 #include <vector>
 
 #include "core/fxcrt/fx_stream.h"
+#include "core/fxcrt/mask.h"
 #include "core/fxcrt/retain_ptr.h"
 #include "core/fxcrt/unowned_ptr.h"
 
@@ -23,18 +26,22 @@ class CPDF_Document;
 class CPDF_Object;
 class CPDF_Parser;
 
-#define FPDFCREATE_INCREMENTAL 1
-#define FPDFCREATE_NO_ORIGINAL 2
-
 class CPDF_Creator {
  public:
-  CPDF_Creator(CPDF_Document* pDoc,
+  enum CreateFlags : uint32_t {
+    kNone = 0,
+    kIncremental = (1 << 0),
+    kNoOriginal = (1 << 1),
+    kRemoveSecurityDeprecated = 3,
+    kRemoveSecurity = (1 << 2),
+    kSubsetNewFonts = (1 << 3),
+  };
+
+  CPDF_Creator(CPDF_Document* doc,
                RetainPtr<IFX_RetainableWriteStream> archive);
   ~CPDF_Creator();
 
-  void RemoveSecurity();
-  bool Create(uint32_t flags);
-  bool SetFileVersion(int32_t fileVersion);
+  bool Create(Mask<CreateFlags> flags, int32_t file_version);
 
  private:
   enum class Stage {
@@ -70,26 +77,29 @@ class CPDF_Creator {
   bool WriteNewObjs();
   bool WriteIndirectObj(uint32_t objnum, const CPDF_Object* pObj);
 
+  void RemoveSecurity();
+
   CPDF_CryptoHandler* GetCryptoHandler();
 
-  UnownedPtr<CPDF_Document> const m_pDocument;
-  UnownedPtr<CPDF_Parser> const m_pParser;
-  RetainPtr<const CPDF_Dictionary> m_pEncryptDict;
-  RetainPtr<CPDF_Dictionary> m_pNewEncryptDict;
-  RetainPtr<CPDF_SecurityHandler> m_pSecurityHandler;
-  uint32_t m_dwLastObjNum;
-  std::unique_ptr<IFX_ArchiveStream> m_Archive;
-  FX_FILESIZE m_SavedOffset = 0;
-  Stage m_iStage = Stage::kInvalid;
-  uint32_t m_CurObjNum = 0;
-  FX_FILESIZE m_XrefStart = 0;
-  std::map<uint32_t, FX_FILESIZE> m_ObjectOffsets;
-  std::vector<uint32_t> m_NewObjNumArray;  // Sorted, ascending.
-  RetainPtr<CPDF_Array> m_pIDArray;
-  int32_t m_FileVersion = 0;
-  bool m_bSecurityChanged = false;
-  bool m_IsIncremental = false;
-  bool m_IsOriginal = false;
+  UnownedPtr<CPDF_Document> const document_;
+  UnownedPtr<CPDF_Parser> const parser_;
+  RetainPtr<const CPDF_Dictionary> encrypt_dict_;
+  RetainPtr<CPDF_Dictionary> new_encrypt_dict_;
+  RetainPtr<CPDF_SecurityHandler> security_handler_;
+  uint32_t last_obj_num_;
+  std::unique_ptr<IFX_ArchiveStream> archive_;
+  FX_FILESIZE saved_offset_ = 0;
+  Stage stage_ = Stage::kInvalid;
+  uint32_t cur_obj_num_ = 0;
+  FX_FILESIZE xref_start_ = 0;
+  std::map<uint32_t, FX_FILESIZE> object_offsets_;
+  std::vector<uint32_t> new_obj_num_array_;  // Sorted, ascending.
+  RetainPtr<CPDF_Array> id_array_;
+  int32_t file_version_ = 0;
+  bool security_changed_ = false;
+  bool is_incremental_ = false;
+  bool is_original_ = false;
+  bool subset_new_fonts_ = false;
 };
 
 #endif  // CORE_FPDFAPI_EDIT_CPDF_CREATOR_H_

@@ -11,35 +11,11 @@
 #include "core/fxcrt/fx_coordinates.h"
 
 CPDF_PageObject::CPDF_PageObject(int32_t content_stream)
-    : m_ContentStream(content_stream) {}
+    : content_stream_(content_stream) {}
 
 CPDF_PageObject::~CPDF_PageObject() = default;
 
-bool CPDF_PageObject::IsText() const {
-  return false;
-}
-
-bool CPDF_PageObject::IsPath() const {
-  return false;
-}
-
-bool CPDF_PageObject::IsImage() const {
-  return false;
-}
-
-bool CPDF_PageObject::IsShading() const {
-  return false;
-}
-
-bool CPDF_PageObject::IsForm() const {
-  return false;
-}
-
 CPDF_TextObject* CPDF_PageObject::AsText() {
-  return nullptr;
-}
-
-const CPDF_TextObject* CPDF_PageObject::AsText() const {
   return nullptr;
 }
 
@@ -47,15 +23,7 @@ CPDF_PathObject* CPDF_PageObject::AsPath() {
   return nullptr;
 }
 
-const CPDF_PathObject* CPDF_PageObject::AsPath() const {
-  return nullptr;
-}
-
 CPDF_ImageObject* CPDF_PageObject::AsImage() {
-  return nullptr;
-}
-
-const CPDF_ImageObject* CPDF_PageObject::AsImage() const {
   return nullptr;
 }
 
@@ -63,40 +31,42 @@ CPDF_ShadingObject* CPDF_PageObject::AsShading() {
   return nullptr;
 }
 
-const CPDF_ShadingObject* CPDF_PageObject::AsShading() const {
-  return nullptr;
-}
-
 CPDF_FormObject* CPDF_PageObject::AsForm() {
   return nullptr;
 }
 
-const CPDF_FormObject* CPDF_PageObject::AsForm() const {
-  return nullptr;
+pdfium::span<const ByteString> CPDF_PageObject::GetGraphicsResourceNames()
+    const {
+  return general_state().GetGraphicsResourceNames();
 }
 
-void CPDF_PageObject::SetGraphicsResourceNames(
-    std::vector<ByteString> resource_names) {
-  m_GraphicsResourceNames = std::move(resource_names);
+void CPDF_PageObject::SetDefaultStates() {
+  graphic_states_.SetDefaultStates();
 }
 
 void CPDF_PageObject::CopyData(const CPDF_PageObject* pSrc) {
-  CopyStates(*pSrc);
-  m_Rect = pSrc->m_Rect;
-  m_bDirty = true;
+  graphic_states_ = pSrc->graphic_states_;
+  rect_ = pSrc->rect_;
+  dirty_ = true;
+}
+
+void CPDF_PageObject::InitializeOriginalMatrix(const CFX_Matrix& matrix) {
+  original_matrix_ = matrix;
+}
+
+void CPDF_PageObject::SetIsActive(bool value) {
+  if (is_active_ != value) {
+    is_active_ = value;
+    dirty_ = true;
+  }
 }
 
 void CPDF_PageObject::TransformClipPath(const CFX_Matrix& matrix) {
-  if (!m_ClipPath.HasRef())
+  CPDF_ClipPath& clip_path = mutable_clip_path();
+  if (!clip_path.HasRef()) {
     return;
-  m_ClipPath.Transform(matrix);
-  SetDirty(true);
-}
-
-void CPDF_PageObject::TransformGeneralState(const CFX_Matrix& matrix) {
-  if (!m_GeneralState.HasRef())
-    return;
-  m_GeneralState.GetMutableMatrix()->Concat(matrix);
+  }
+  clip_path.Transform(matrix);
   SetDirty(true);
 }
 

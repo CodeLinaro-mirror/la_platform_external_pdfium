@@ -12,28 +12,26 @@
 #include <vector>
 
 #include "core/fxcrt/fx_codepage_forward.h"
-#include "core/fxcrt/unowned_ptr.h"
+#include "core/fxcrt/mask.h"
 #include "core/fxge/cfx_fontmapper.h"
 #include "core/fxge/systemfontinfo_iface.h"
 
-#define CHARSET_FLAG_ANSI (1 << 0)
-#define CHARSET_FLAG_SYMBOL (1 << 1)
-#define CHARSET_FLAG_SHIFTJIS (1 << 2)
-#define CHARSET_FLAG_BIG5 (1 << 3)
-#define CHARSET_FLAG_GB (1 << 4)
-#define CHARSET_FLAG_KOREAN (1 << 5)
-
 class CFX_FolderFontInfo : public SystemFontInfoIface {
  public:
+  static bool FindFamilyNameMatch(ByteStringView family_name,
+                                  const ByteString& installed_font_name);
+  static ByteString ReadStringFromFile(FILE* pFile, uint32_t size);
+
   CFX_FolderFontInfo();
   ~CFX_FolderFontInfo() override;
 
   void AddPath(const ByteString& path);
 
   // SystemFontInfoIface:
-  bool EnumFontList(CFX_FontMapper* pMapper) override;
-  void* MapFont(int weight,
-                bool bItalic,
+  void EnumFontList(CFX_FontMapper* pMapper) override;
+  void* MapFont(CFX_FontMapper* mapper,
+                int weight,
+                bool italic,
                 FX_Charset charset,
                 int pitch_family,
                 const ByteString& face) override;
@@ -46,42 +44,59 @@ class CFX_FolderFontInfo : public SystemFontInfoIface {
   bool GetFontCharset(void* hFont, FX_Charset* charset) override;
 
  protected:
-  friend class CFX_FolderFontInfoTest;
+  friend class CFXFolderFontInfoTest;
 
   class FontFaceInfo {
    public:
+    static constexpr int32_t kSimilarityScoreMax = 68;
+
     FontFaceInfo(ByteString filePath,
                  ByteString faceName,
                  ByteString fontTables,
                  uint32_t fontOffset,
                  uint32_t fileSize);
 
-    const ByteString m_FilePath;
-    const ByteString m_FaceName;
-    const ByteString m_FontTables;
-    const uint32_t m_FontOffset;
-    const uint32_t m_FileSize;
-    uint32_t m_Styles = 0;
-    uint32_t m_Charsets = 0;
+    bool IsEligibleForFindFont(FX_CharsetFlag flag, FX_Charset charset) const;
+    int32_t SimilarityScore(int weight,
+                            bool italic,
+                            int pitch_family,
+                            bool exact_match_bonus) const;
+
+    const ByteString file_path_;
+    const ByteString face_name_;
+    const ByteString font_tables_;
+    const uint32_t font_offset_;
+    const uint32_t file_size_;
+    uint32_t styles_ = 0;
+    Mask<FX_CharsetFlag> charsets_;
+    uint32_t glyph_count_ = 0;
   };
 
-  void ScanPath(const ByteString& path);
-  void ScanFile(const ByteString& path);
-  void ReportFace(const ByteString& path,
+  virtual bool IsBetterMatch(const FontFaceInfo* candidate,
+                             int32_t candidate_score,
+                             const FontFaceInfo* current_best,
+                             int32_t current_best_score,
+                             FX_Charset charset,
+                             const ByteString& family,
+                             bool must_match_name) const;
+
+  void ScanPath(CFX_FontMapper* mapper, const ByteString& path);
+  void ScanFile(CFX_FontMapper* mapper, const ByteString& path);
+  void ReportFace(CFX_FontMapper* mapper,
+                  const ByteString& path,
                   FILE* pFile,
                   FX_FILESIZE filesize,
                   uint32_t offset);
   void* GetSubstFont(const ByteString& face);
   void* FindFont(int weight,
-                 bool bItalic,
+                 bool italic,
                  FX_Charset charset,
                  int pitch_family,
                  const ByteString& family,
-                 bool bMatchName);
+                 bool must_match_name);
 
-  std::map<ByteString, std::unique_ptr<FontFaceInfo>> m_FontList;
-  std::vector<ByteString> m_PathList;
-  UnownedPtr<CFX_FontMapper> m_pMapper;
+  std::map<ByteString, std::unique_ptr<FontFaceInfo>> font_list_;
+  std::vector<ByteString> path_list_;
 };
 
 #endif  // CORE_FXGE_CFX_FOLDERFONTINFO_H_

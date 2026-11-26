@@ -13,142 +13,26 @@
 #include <utility>
 
 #include "build/build_config.h"
+#include "core/fxcrt/cfx_read_only_span_stream.h"
+#include "core/fxcrt/check_op.h"
+#include "core/fxcrt/containers/adapters.h"
+#include "core/fxcrt/containers/contains.h"
 #include "core/fxcrt/data_vector.h"
 #include "core/fxcrt/fx_codepage.h"
 #include "core/fxcrt/fx_extension.h"
 #include "core/fxcrt/fx_memory.h"
-#include "core/fxcrt/fx_memory_wrappers.h"
-#include "core/fxcrt/stl_util.h"
+#include "core/fxcrt/unowned_ptr.h"
 #include "core/fxcrt/unowned_ptr_exclusion.h"
-#include "core/fxge/cfx_fontmgr.h"
+#include "core/fxge/cfx_standardfont.h"
 #include "core/fxge/cfx_substfont.h"
 #include "core/fxge/fx_font.h"
 #include "core/fxge/systemfontinfo_iface.h"
-#include "third_party/base/check_op.h"
-#include "third_party/base/containers/contains.h"
 
 namespace {
 
-static_assert(CFX_FontMapper::kLast + 1 == CFX_FontMapper::kNumStandardFonts,
-              "StandardFont enum count mismatch");
-
-const char* const kBase14FontNames[CFX_FontMapper::kNumStandardFonts] = {
-    "Courier",
-    "Courier-Bold",
-    "Courier-BoldOblique",
-    "Courier-Oblique",
-    "Helvetica",
-    "Helvetica-Bold",
-    "Helvetica-BoldOblique",
-    "Helvetica-Oblique",
-    "Times-Roman",
-    "Times-Bold",
-    "Times-BoldItalic",
-    "Times-Italic",
-    "Symbol",
-    "ZapfDingbats",
-};
-
-struct AltFontName {
-  const char* m_pName;  // Raw, POD struct.
-  CFX_FontMapper::StandardFont m_Index;
-};
-
-constexpr AltFontName kAltFontNames[] = {
-    {"Arial", CFX_FontMapper::kHelvetica},
-    {"Arial,Bold", CFX_FontMapper::kHelveticaBold},
-    {"Arial,BoldItalic", CFX_FontMapper::kHelveticaBoldOblique},
-    {"Arial,Italic", CFX_FontMapper::kHelveticaOblique},
-    {"Arial-Bold", CFX_FontMapper::kHelveticaBold},
-    {"Arial-BoldItalic", CFX_FontMapper::kHelveticaBoldOblique},
-    {"Arial-BoldItalicMT", CFX_FontMapper::kHelveticaBoldOblique},
-    {"Arial-BoldMT", CFX_FontMapper::kHelveticaBold},
-    {"Arial-Italic", CFX_FontMapper::kHelveticaOblique},
-    {"Arial-ItalicMT", CFX_FontMapper::kHelveticaOblique},
-    {"ArialBold", CFX_FontMapper::kHelveticaBold},
-    {"ArialBoldItalic", CFX_FontMapper::kHelveticaBoldOblique},
-    {"ArialItalic", CFX_FontMapper::kHelveticaOblique},
-    {"ArialMT", CFX_FontMapper::kHelvetica},
-    {"ArialMT,Bold", CFX_FontMapper::kHelveticaBold},
-    {"ArialMT,BoldItalic", CFX_FontMapper::kHelveticaBoldOblique},
-    {"ArialMT,Italic", CFX_FontMapper::kHelveticaOblique},
-    {"ArialRoundedMTBold", CFX_FontMapper::kHelveticaBold},
-    {"Courier", CFX_FontMapper::kCourier},
-    {"Courier,Bold", CFX_FontMapper::kCourierBold},
-    {"Courier,BoldItalic", CFX_FontMapper::kCourierBoldOblique},
-    {"Courier,Italic", CFX_FontMapper::kCourierOblique},
-    {"Courier-Bold", CFX_FontMapper::kCourierBold},
-    {"Courier-BoldOblique", CFX_FontMapper::kCourierBoldOblique},
-    {"Courier-Oblique", CFX_FontMapper::kCourierOblique},
-    {"CourierBold", CFX_FontMapper::kCourierBold},
-    {"CourierBoldItalic", CFX_FontMapper::kCourierBoldOblique},
-    {"CourierItalic", CFX_FontMapper::kCourierOblique},
-    {"CourierNew", CFX_FontMapper::kCourier},
-    {"CourierNew,Bold", CFX_FontMapper::kCourierBold},
-    {"CourierNew,BoldItalic", CFX_FontMapper::kCourierBoldOblique},
-    {"CourierNew,Italic", CFX_FontMapper::kCourierOblique},
-    {"CourierNew-Bold", CFX_FontMapper::kCourierBold},
-    {"CourierNew-BoldItalic", CFX_FontMapper::kCourierBoldOblique},
-    {"CourierNew-Italic", CFX_FontMapper::kCourierOblique},
-    {"CourierNewBold", CFX_FontMapper::kCourierBold},
-    {"CourierNewBoldItalic", CFX_FontMapper::kCourierBoldOblique},
-    {"CourierNewItalic", CFX_FontMapper::kCourierOblique},
-    {"CourierNewPS-BoldItalicMT", CFX_FontMapper::kCourierBoldOblique},
-    {"CourierNewPS-BoldMT", CFX_FontMapper::kCourierBold},
-    {"CourierNewPS-ItalicMT", CFX_FontMapper::kCourierOblique},
-    {"CourierNewPSMT", CFX_FontMapper::kCourier},
-    {"CourierStd", CFX_FontMapper::kCourier},
-    {"CourierStd-Bold", CFX_FontMapper::kCourierBold},
-    {"CourierStd-BoldOblique", CFX_FontMapper::kCourierBoldOblique},
-    {"CourierStd-Oblique", CFX_FontMapper::kCourierOblique},
-    {"Helvetica", CFX_FontMapper::kHelvetica},
-    {"Helvetica,Bold", CFX_FontMapper::kHelveticaBold},
-    {"Helvetica,BoldItalic", CFX_FontMapper::kHelveticaBoldOblique},
-    {"Helvetica,Italic", CFX_FontMapper::kHelveticaOblique},
-    {"Helvetica-Bold", CFX_FontMapper::kHelveticaBold},
-    {"Helvetica-BoldItalic", CFX_FontMapper::kHelveticaBoldOblique},
-    {"Helvetica-BoldOblique", CFX_FontMapper::kHelveticaBoldOblique},
-    {"Helvetica-Italic", CFX_FontMapper::kHelveticaOblique},
-    {"Helvetica-Oblique", CFX_FontMapper::kHelveticaOblique},
-    {"HelveticaBold", CFX_FontMapper::kHelveticaBold},
-    {"HelveticaBoldItalic", CFX_FontMapper::kHelveticaBoldOblique},
-    {"HelveticaItalic", CFX_FontMapper::kHelveticaOblique},
-    {"Symbol", CFX_FontMapper::kSymbol},
-    {"SymbolMT", CFX_FontMapper::kSymbol},
-    {"Times-Bold", CFX_FontMapper::kTimesBold},
-    {"Times-BoldItalic", CFX_FontMapper::kTimesBoldOblique},
-    {"Times-Italic", CFX_FontMapper::kTimesOblique},
-    {"Times-Roman", CFX_FontMapper::kTimes},
-    {"TimesBold", CFX_FontMapper::kTimesBold},
-    {"TimesBoldItalic", CFX_FontMapper::kTimesBoldOblique},
-    {"TimesItalic", CFX_FontMapper::kTimesOblique},
-    {"TimesNewRoman", CFX_FontMapper::kTimes},
-    {"TimesNewRoman,Bold", CFX_FontMapper::kTimesBold},
-    {"TimesNewRoman,BoldItalic", CFX_FontMapper::kTimesBoldOblique},
-    {"TimesNewRoman,Italic", CFX_FontMapper::kTimesOblique},
-    {"TimesNewRoman-Bold", CFX_FontMapper::kTimesBold},
-    {"TimesNewRoman-BoldItalic", CFX_FontMapper::kTimesBoldOblique},
-    {"TimesNewRoman-Italic", CFX_FontMapper::kTimesOblique},
-    {"TimesNewRomanBold", CFX_FontMapper::kTimesBold},
-    {"TimesNewRomanBoldItalic", CFX_FontMapper::kTimesBoldOblique},
-    {"TimesNewRomanItalic", CFX_FontMapper::kTimesOblique},
-    {"TimesNewRomanPS", CFX_FontMapper::kTimes},
-    {"TimesNewRomanPS-Bold", CFX_FontMapper::kTimesBold},
-    {"TimesNewRomanPS-BoldItalic", CFX_FontMapper::kTimesBoldOblique},
-    {"TimesNewRomanPS-BoldItalicMT", CFX_FontMapper::kTimesBoldOblique},
-    {"TimesNewRomanPS-BoldMT", CFX_FontMapper::kTimesBold},
-    {"TimesNewRomanPS-Italic", CFX_FontMapper::kTimesOblique},
-    {"TimesNewRomanPS-ItalicMT", CFX_FontMapper::kTimesOblique},
-    {"TimesNewRomanPSMT", CFX_FontMapper::kTimes},
-    {"TimesNewRomanPSMT,Bold", CFX_FontMapper::kTimesBold},
-    {"TimesNewRomanPSMT,BoldItalic", CFX_FontMapper::kTimesBoldOblique},
-    {"TimesNewRomanPSMT,Italic", CFX_FontMapper::kTimesOblique},
-    {"ZapfDingbats", CFX_FontMapper::kDingbats},
-};
-
 struct AltFontFamily {
-  const char* m_pFontName;    // Raw, POD struct.
-  const char* m_pFontFamily;  // Raw, POD struct.
+  const char* font_name_;    // Raw, POD struct.
+  const char* font_family_;  // Raw, POD struct.
 };
 
 constexpr AltFontFamily kAltFontFamilies[] = {
@@ -170,36 +54,39 @@ ByteString TT_NormalizeName(ByteString norm) {
   norm.Remove('-');
   norm.Remove(',');
   auto pos = norm.Find('+');
-  if (pos.has_value() && pos.value() != 0)
+  if (pos.has_value() && pos.value() != 0) {
     norm = norm.First(pos.value());
+  }
   norm.MakeLower();
   return norm;
 }
 
-void GetFontFamily(uint32_t nStyle, ByteString* fontName) {
-  if (fontName->Contains("Script")) {
-    if (FontStyleIsForceBold(nStyle))
-      *fontName = "ScriptMTBold";
-    else if (fontName->Contains("Palace"))
-      *fontName = "PalaceScriptMT";
-    else if (fontName->Contains("French"))
-      *fontName = "FrenchScriptMT";
-    else if (fontName->Contains("FreeStyle"))
-      *fontName = "FreeStyleScript";
-    return;
+const char* GetFontFamily(uint32_t nStyle, const ByteString& fontname) {
+  if (fontname.Contains("Script")) {
+    if (FontStyleIsForceBold(nStyle)) {
+      return "ScriptMTBold";
+    }
+    if (fontname.Contains("Palace")) {
+      return "PalaceScriptMT";
+    } else if (fontname.Contains("French")) {
+      return "FrenchScriptMT";
+    } else if (fontname.Contains("FreeStyle")) {
+      return "FreeStyleScript";
+    }
+    return nullptr;
   }
   for (const auto& alternate : kAltFontFamilies) {
-    if (fontName->Contains(alternate.m_pFontName)) {
-      *fontName = alternate.m_pFontFamily;
-      return;
+    if (fontname.Contains(alternate.font_name_)) {
+      return alternate.font_family_;
     }
   }
+  return nullptr;
 }
 
 ByteString ParseStyle(const ByteString& bsStyle, size_t iStart) {
   ByteStringView bsRegion = bsStyle.AsStringView().Substr(iStart);
-  size_t iIndex = bsRegion.Find(',').value_or(bsRegion.GetLength());
-  return ByteString(bsRegion.First(iIndex));
+  size_t index = bsRegion.Find(',').value_or(bsRegion.GetLength());
+  return ByteString(bsRegion.First(index));
 }
 
 struct FX_FontStyle {
@@ -209,26 +96,29 @@ struct FX_FontStyle {
 };
 
 constexpr FX_FontStyle kFontStyles[] = {
-    {"Regular", 7, FXFONT_NORMAL},
-    {"Reg", 3, FXFONT_NORMAL},
-    {"BoldItalic", 10, FXFONT_FORCE_BOLD | FXFONT_ITALIC},
-    {"Italic", 6, FXFONT_ITALIC},
-    {"Bold", 4, FXFONT_FORCE_BOLD},
+    {"Regular", 7, pdfium::kFontStyleNormal},
+    {"Reg", 3, pdfium::kFontStyleNormal},
+    {"BoldItalic", 10, pdfium::kFontStyleForceBold | pdfium::kFontStyleItalic},
+    {"Italic", 6, pdfium::kFontStyleItalic},
+    {"Bold", 4, pdfium::kFontStyleForceBold},
 };
 
 const FX_FontStyle* GetStyleType(ByteStringView font_name,
                                  bool reverse_search) {
-  if (font_name.IsEmpty())
+  if (font_name.IsEmpty()) {
     return nullptr;
+  }
 
   for (const FX_FontStyle& style : kFontStyles) {
-    if (style.len > font_name.GetLength())
+    if (style.len > font_name.GetLength()) {
       continue;
+    }
 
     ByteStringView style_view =
         reverse_search ? font_name.Last(style.len) : font_name.First(style.len);
-    if (style_view == style.name)
+    if (style_view == style.name) {
       return &style;
+    }
   }
   return nullptr;
 }
@@ -237,8 +127,9 @@ bool ParseStyles(const ByteString& style_str,
                  bool* is_style_available,
                  int* weight,
                  uint32_t* style) {
-  if (style_str.IsEmpty())
+  if (style_str.IsEmpty()) {
     return false;
+  }
 
   size_t i = 0;
   bool is_first_item = true;
@@ -246,35 +137,37 @@ bool ParseStyles(const ByteString& style_str,
     ByteString buf = ParseStyle(style_str, i);
     const FX_FontStyle* style_result =
         GetStyleType(buf.AsStringView(), /*reverse_search=*/false);
-    if ((i && !*is_style_available) || (!i && !style_result))
+    if ((i && !*is_style_available) || (!i && !style_result)) {
       return true;
+    }
 
     uint32_t parsed_style;
     if (style_result) {
       *is_style_available = true;
       parsed_style = style_result->style;
     } else {
-      parsed_style = FXFONT_NORMAL;
+      parsed_style = pdfium::kFontStyleNormal;
     }
 
     if (FontStyleIsForceBold(parsed_style)) {
       // If we're already bold, then we're double bold, use special weight.
       if (FontStyleIsForceBold(*style)) {
-        *weight = FXFONT_FW_BOLD_BOLD;
+        *weight = pdfium::kFontWeightExtraBold;
       } else {
-        *weight = FXFONT_FW_BOLD;
-        *style |= FXFONT_FORCE_BOLD;
+        *weight = pdfium::kFontWeightBold;
+        *style |= pdfium::kFontStyleForceBold;
       }
 
       is_first_item = false;
     }
     if (FontStyleIsItalic(parsed_style) && FontStyleIsForceBold(parsed_style)) {
-      *style |= FXFONT_ITALIC;
+      *style |= pdfium::kFontStyleItalic;
     } else if (FontStyleIsItalic(parsed_style)) {
-      if (!is_first_item)
+      if (!is_first_item) {
         return true;
+      }
 
-      *style |= FXFONT_ITALIC;
+      *style |= pdfium::kFontStyleItalic;
       break;
     }
     i += buf.GetLength() + 1;
@@ -283,99 +176,123 @@ bool ParseStyles(const ByteString& style_str,
 }
 
 bool CheckSupportThirdPartFont(const ByteString& name, int* pitch_family) {
-  if (name != "MyriadPro")
+  if (name != "MyriadPro") {
     return false;
-  *pitch_family &= ~FXFONT_FF_ROMAN;
+  }
+  *pitch_family &= ~pdfium::kFontPitchFamilyRoman;
   return true;
 }
 
-uint32_t GetStyleFromBaseFont(int base_font) {
-  int pos = base_font % 4;
-  uint32_t style = FXFONT_NORMAL;
-  if (pos == 1 || pos == 2)
-    style |= FXFONT_FORCE_BOLD;
-  if (pos / 2)
-    style |= FXFONT_ITALIC;
+bool IsStylableBaseFont(CFX_StandardFont::Index base_font) {
+  return base_font == CFX_StandardFont::kCourier ||
+         base_font == CFX_StandardFont::kHelvetica ||
+         base_font == CFX_StandardFont::kTimes;
+}
+
+uint32_t GetStyleFromBaseFont(CFX_StandardFont::Index base_font) {
+  uint32_t style = pdfium::kFontStyleNormal;
+  if (base_font < CFX_StandardFont::kSymbol) {
+    int pos = base_font % 4;
+    if (pos == 1 || pos == 2) {
+      style |= pdfium::kFontStyleForceBold;
+    }
+    if (pos / 2) {
+      style |= pdfium::kFontStyleItalic;
+    }
+  }
   return style;
 }
 
-int GetPitchFamilyFromBaseFont(int base_font) {
-  if (base_font < 4)
-    return FXFONT_FF_FIXEDPITCH;
-  if (base_font >= 8)
-    return FXFONT_FF_ROMAN;
+int GetPitchFamilyFromBaseFont(CFX_StandardFont::Index base_font) {
+  if (base_font < 4) {
+    return pdfium::kFontPitchFamilyFixed;
+  }
+  if (base_font >= 8) {
+    return pdfium::kFontPitchFamilyRoman;
+  }
   return 0;
 }
 
 int GetPitchFamilyFromFlags(uint32_t flags) {
   int pitch_family = 0;
-  if (FontStyleIsSerif(flags))
-    pitch_family |= FXFONT_FF_ROMAN;
-  if (FontStyleIsScript(flags))
-    pitch_family |= FXFONT_FF_SCRIPT;
-  if (FontStyleIsFixedPitch(flags))
-    pitch_family |= FXFONT_FF_FIXEDPITCH;
+  if (FontStyleIsSerif(flags)) {
+    pitch_family |= pdfium::kFontPitchFamilyRoman;
+  }
+  if (FontStyleIsScript(flags)) {
+    pitch_family |= pdfium::kFontPitchFamilyScript;
+  }
+  if (FontStyleIsFixedPitch(flags)) {
+    pitch_family |= pdfium::kFontPitchFamilyFixed;
+  }
   return pitch_family;
 }
 
-int AdjustBaseFontForStyle(int base_font, uint32_t style) {
-  if (!style || (base_font % 4))
+CFX_StandardFont::Index AdjustBaseFontForStyle(
+    CFX_StandardFont::Index base_font,
+    uint32_t style) {
+  if (!style || !IsStylableBaseFont(base_font)) {
     return base_font;
-
-  if (FontStyleIsForceBold(style) && FontStyleIsItalic(style))
-    base_font += 2;
-  else if (FontStyleIsForceBold(style))
-    base_font += 1;
-  else if (FontStyleIsItalic(style))
-    base_font += 3;
-  return base_font;
+  }
+  int base_int = base_font;
+  if (FontStyleIsForceBold(style) && FontStyleIsItalic(style)) {
+    base_int += 2;
+  } else if (FontStyleIsForceBold(style)) {
+    base_int += 1;
+  } else if (FontStyleIsItalic(style)) {
+    base_int += 3;
+  }
+  return static_cast<CFX_StandardFont::Index>(base_int);
 }
 
-FX_Charset GetCharset(FX_CodePage code_page, int base_font, uint32_t flags) {
-  if (code_page != FX_CodePage::kDefANSI)
+FX_Charset GetCharset(FX_CodePage code_page,
+                      std::optional<CFX_StandardFont::Index> base_font,
+                      uint32_t flags) {
+  if (code_page != FX_CodePage::kDefANSI) {
     return FX_GetCharsetFromCodePage(code_page);
-  if (FontStyleIsSymbolic(flags) &&
-      base_font == CFX_FontMapper::kNumStandardFonts) {
+  }
+  if (FontStyleIsSymbolic(flags) && !base_font.has_value()) {
     return FX_Charset::kSymbol;
   }
   return FX_Charset::kANSI;
 }
 
-bool IsStrUpper(const ByteString& str) {
-  for (size_t i = 0; i < str.GetLength(); ++i) {
-    if (!FXSYS_IsUpperASCII(str[i]))
-      return false;
-  }
-  return true;
-}
-
-void RemoveSubsettedFontPrefix(ByteString* subst_name) {
-  constexpr size_t kPrefixLength = 6;
-  if (subst_name->GetLength() > kPrefixLength &&
-      (*subst_name)[kPrefixLength] == '+' &&
-      IsStrUpper(subst_name->First(kPrefixLength))) {
-    *subst_name =
-        subst_name->Last(subst_name->GetLength() - (kPrefixLength + 1));
-  }
-}
-
 ByteString GetSubstName(const ByteString& name, bool is_truetype) {
   ByteString subst_name = name;
-  if (is_truetype && name.Front() == '@')
+  if (is_truetype && name.Front() == '@') {
     subst_name.Delete(0);
-  else
+  } else {
     subst_name.Remove(' ');
-  RemoveSubsettedFontPrefix(&subst_name);
-  CFX_FontMapper::GetStandardFontName(&subst_name);
+  }
+  MaybeRemoveSubsettedFontPrefix(subst_name);
+  std::optional<CFX_StandardFont::Index> std_font =
+      CFX_StandardFont::GetStandardFontIndex(subst_name);
+  if (std_font) {
+    subst_name = CFX_StandardFont::GetCanonicalFontName(*std_font);
+  }
   return subst_name;
+}
+
+ByteString GetFontNameFromFace(const CFX_Face& face) {
+  ByteString family_name = face.GetFamilyName();
+  if (family_name.IsEmpty()) {
+    return ByteString();
+  }
+
+  ByteString style_name = face.GetStyleName();
+  if (!style_name.IsEmpty() && style_name != "Regular") {
+    family_name += ' ';
+    family_name += style_name;
+  }
+  return family_name;
 }
 
 bool IsNarrowFontName(const ByteString& name) {
   static const char kNarrowFonts[][10] = {"Narrow", "Condensed"};
   for (const char* font : kNarrowFonts) {
-    absl::optional<size_t> pos = name.Find(font);
-    if (pos.has_value() && pos.value() != 0)
+    std::optional<size_t> pos = name.Find(font);
+    if (pos.has_value() && pos.value() != 0) {
       return true;
+    }
   }
   return false;
 }
@@ -395,131 +312,153 @@ class ScopedFontDeleter {
 
 }  // namespace
 
-CFX_FontMapper::CFX_FontMapper(CFX_FontMgr* mgr) : m_pFontMgr(mgr) {}
+CFX_FontMapper::CFX_FontMapper() = default;
 
 CFX_FontMapper::~CFX_FontMapper() = default;
 
 void CFX_FontMapper::SetSystemFontInfo(
-    std::unique_ptr<SystemFontInfoIface> pFontInfo) {
-  if (!pFontInfo)
+    std::unique_ptr<SystemFontInfoIface> font_info) {
+  if (!font_info) {
     return;
+  }
 
-  m_bListLoaded = false;
-  m_pFontInfo = std::move(pFontInfo);
+  list_loaded_ = false;
+  font_info_ = std::move(font_info);
 }
 
 std::unique_ptr<SystemFontInfoIface> CFX_FontMapper::TakeSystemFontInfo() {
-  return std::move(m_pFontInfo);
+  return std::move(font_info_);
 }
 
 uint32_t CFX_FontMapper::GetChecksumFromTT(void* font_handle) {
   uint32_t buffer[256];
-  m_pFontInfo->GetFontData(
-      font_handle, kTableTTCF,
-      pdfium::as_writable_bytes(pdfium::make_span(buffer)));
+  font_info_->GetFontData(font_handle, SystemFontInfoIface::kTableTTCF,
+                          pdfium::as_writable_byte_span(buffer));
 
   uint32_t checksum = 0;
-  for (auto x : buffer)
+  for (auto x : buffer) {
     checksum += x;
-
+  }
   return checksum;
 }
 
 ByteString CFX_FontMapper::GetPSNameFromTT(void* font_handle) {
-  size_t size = m_pFontInfo->GetFontData(font_handle, kTableNAME, {});
-  if (!size)
+  size_t size =
+      font_info_->GetFontData(font_handle, SystemFontInfoIface::kTableNAME, {});
+  if (!size) {
     return ByteString();
+  }
 
   DataVector<uint8_t> buffer(size);
-  size_t bytes_read = m_pFontInfo->GetFontData(font_handle, kTableNAME, buffer);
+  size_t bytes_read = font_info_->GetFontData(
+      font_handle, SystemFontInfoIface::kTableNAME, buffer);
   return bytes_read == size ? GetNameFromTT(buffer, 6) : ByteString();
 }
 
 void CFX_FontMapper::AddInstalledFont(const ByteString& name,
                                       FX_Charset charset) {
-  if (!m_pFontInfo)
+  if (!font_info_) {
     return;
+  }
 
-  m_FaceArray.push_back({name, static_cast<uint32_t>(charset)});
-  if (name == m_LastFamily)
+  face_array_.push_back({name, static_cast<uint32_t>(charset)});
+  if (name == last_family_) {
     return;
+  }
 
   bool is_localized = std::any_of(name.begin(), name.end(), [](const char& c) {
     return static_cast<uint8_t>(c) > 0x80;
   });
 
   if (is_localized) {
-    void* font_handle = m_pFontInfo->GetFont(name);
+    void* font_handle = font_info_->GetFont(name);
     if (!font_handle) {
       font_handle =
-          m_pFontInfo->MapFont(0, false, FX_Charset::kDefault, 0, name);
-      if (!font_handle)
+          font_info_->MapFont(this, 0, false, FX_Charset::kDefault, 0, name);
+      if (!font_handle) {
         return;
+      }
     }
 
-    ScopedFontDeleter scoped_font(m_pFontInfo.get(), font_handle);
+    ScopedFontDeleter scoped_font(font_info_.get(), font_handle);
     ByteString new_name = GetPSNameFromTT(font_handle);
-    if (!new_name.IsEmpty())
-      m_LocalizedTTFonts.push_back(std::make_pair(new_name, name));
+    if (!new_name.IsEmpty()) {
+      localized_ttfonts_.emplace_back(new_name, name);
+    }
   }
-  m_InstalledTTFonts.push_back(name);
-  m_LastFamily = name;
+  installed_ttfonts_.push_back(name);
+  last_family_ = name;
 }
 
 void CFX_FontMapper::LoadInstalledFonts() {
-  if (!m_pFontInfo || m_bListLoaded)
+  if (!font_info_ || list_loaded_) {
     return;
+  }
 
-  m_pFontInfo->EnumFontList(this);
-  m_bListLoaded = true;
+  if (!skip_font_enumeration_) {
+    font_info_->EnumFontList(this);
+  }
+  list_loaded_ = true;
 }
 
 ByteString CFX_FontMapper::MatchInstalledFonts(const ByteString& norm_name) {
   LoadInstalledFonts();
-  int i;
-  for (i = fxcrt::CollectionSize<int>(m_InstalledTTFonts) - 1; i >= 0; i--) {
-    if (TT_NormalizeName(m_InstalledTTFonts[i]) == norm_name)
-      return m_InstalledTTFonts[i];
+  for (const ByteString& font : pdfium::Reversed(installed_ttfonts_)) {
+    if (TT_NormalizeName(font) == norm_name) {
+      return font;
+    }
   }
-  for (i = fxcrt::CollectionSize<int>(m_LocalizedTTFonts) - 1; i >= 0; i--) {
-    if (TT_NormalizeName(m_LocalizedTTFonts[i].first) == norm_name)
-      return m_LocalizedTTFonts[i].second;
+  for (const auto& font_data : pdfium::Reversed(localized_ttfonts_)) {
+    if (TT_NormalizeName(font_data.first) == norm_name) {
+      return font_data.second;
+    }
   }
   return ByteString();
 }
 
 RetainPtr<CFX_Face> CFX_FontMapper::UseInternalSubst(
-    int base_font,
+    std::optional<CFX_StandardFont::Index> base_font,
     int weight,
     int italic_angle,
     int pitch_family,
     CFX_SubstFont* subst_font) {
-  if (base_font < kNumStandardFonts) {
-    if (!m_StandardFaces[base_font]) {
-      m_StandardFaces[base_font] = m_pFontMgr->NewFixedFace(
-          nullptr, m_pFontMgr->GetStandardFont(base_font), 0);
+  if (base_font.has_value()) {
+    CFX_StandardFont::Index index = base_font.value();
+    if (!standard_faces_[index]) {
+      standard_faces_[index] =
+          CFX_Face::New(nullptr,
+                        pdfium::MakeRetain<CFX_ReadOnlySpanStream>(
+                            CFX_StandardFont::GetFontData(index)),
+                        0);
     }
-    return m_StandardFaces[base_font];
+    return standard_faces_[index];
   }
 
   subst_font->SetIsBuiltInGenericFont();
-  subst_font->m_ItalicAngle = italic_angle;
-  if (weight)
-    subst_font->m_Weight = weight;
+  subst_font->SetItalicAngle(italic_angle);
+  if (weight) {
+    subst_font->SetWeight(weight);
+  }
   if (FontFamilyIsRoman(pitch_family)) {
     subst_font->UseChromeSerif();
-    if (!m_GenericSerifFace) {
-      m_GenericSerifFace = m_pFontMgr->NewFixedFace(
-          nullptr, m_pFontMgr->GetGenericSerifFont(), 0);
+    if (!generic_serif_face_) {
+      generic_serif_face_ =
+          CFX_Face::New(nullptr,
+                        pdfium::MakeRetain<CFX_ReadOnlySpanStream>(
+                            CFX_StandardFont::GetGenericSerifFontData()),
+                        0);
     }
-    return m_GenericSerifFace;
+    return generic_serif_face_;
   }
-  subst_font->m_Family = "Chrome Sans";
-  if (!m_GenericSansFace) {
-    m_GenericSansFace =
-        m_pFontMgr->NewFixedFace(nullptr, m_pFontMgr->GetGenericSansFont(), 0);
+  subst_font->SetFamily("Chrome Sans");
+  if (!generic_sans_face_) {
+    generic_sans_face_ =
+        CFX_Face::New(nullptr,
+                      pdfium::MakeRetain<CFX_ReadOnlySpanStream>(
+                          CFX_StandardFont::GetGenericSansFontData()),
+                      0);
   }
-  return m_GenericSansFace;
+  return generic_sans_face_;
 }
 
 RetainPtr<CFX_Face> CFX_FontMapper::UseExternalSubst(
@@ -532,96 +471,101 @@ RetainPtr<CFX_Face> CFX_FontMapper::UseExternalSubst(
     CFX_SubstFont* subst_font) {
   DCHECK(font_handle);
 
-  ScopedFontDeleter scoped_font(m_pFontInfo.get(), font_handle);
-  m_pFontInfo->GetFaceName(font_handle, &face_name);
-  if (charset == FX_Charset::kDefault)
-    m_pFontInfo->GetFontCharset(font_handle, &charset);
-  size_t ttc_size = m_pFontInfo->GetFontData(font_handle, kTableTTCF, {});
-  size_t font_size = m_pFontInfo->GetFontData(font_handle, 0, {});
-  if (font_size == 0 && ttc_size == 0)
+  ScopedFontDeleter scoped_font(font_info_.get(), font_handle);
+  const bool got_external_face_name =
+      font_info_->GetFaceName(font_handle, &face_name);
+  if (charset == FX_Charset::kDefault) {
+    font_info_->GetFontCharset(font_handle, &charset);
+  }
+  size_t ttc_size =
+      font_info_->GetFontData(font_handle, SystemFontInfoIface::kTableTTCF, {});
+  size_t font_size =
+      font_info_->GetFontData(font_handle, SystemFontInfoIface::kTableNone, {});
+  if (font_size == 0 && ttc_size == 0) {
     return nullptr;
+  }
 
   RetainPtr<CFX_Face> face =
       ttc_size
           ? GetCachedTTCFace(font_handle, ttc_size, font_size)
           : GetCachedFace(font_handle, face_name, weight, is_italic, font_size);
-  if (!face)
+  if (!face) {
     return nullptr;
-
-  subst_font->m_Family = face_name;
-  subst_font->m_Charset = charset;
-  int face_weight =
-      FXFT_Is_Face_Bold(face->GetRec()) ? FXFONT_FW_BOLD : FXFONT_FW_NORMAL;
-  if (weight != face_weight)
-    subst_font->m_Weight = weight;
-  if (is_italic && !FXFT_Is_Face_Italic(face->GetRec())) {
-    if (italic_angle == 0)
-      italic_angle = -12;
-    else if (abs(italic_angle) < 5)
-      italic_angle = 0;
-    subst_font->m_ItalicAngle = italic_angle;
   }
+
+  if (!got_external_face_name) {
+    ByteString maybe_face_name = GetFontNameFromFace(*face);
+    if (!maybe_face_name.IsEmpty()) {
+      face_name = maybe_face_name;
+    }
+  }
+  subst_font->ConfigureExternalSubst(face_name, charset, weight, is_italic,
+                                     italic_angle, face->IsBold(),
+                                     face->IsItalic());
   return face;
 }
 
-RetainPtr<CFX_Face> CFX_FontMapper::FindSubstFont(const ByteString& name,
+RetainPtr<CFX_Face> CFX_FontMapper::FindSubstFace(const ByteString& name,
                                                   bool is_truetype,
                                                   uint32_t flags,
                                                   int weight,
                                                   int italic_angle,
                                                   FX_CodePage code_page,
                                                   CFX_SubstFont* subst_font) {
-  if (weight == 0)
-    weight = FXFONT_FW_NORMAL;
+  if (weight == 0) {
+    weight = pdfium::kFontWeightNormal;
+  }
 
-  if (!(flags & FXFONT_USEEXTERNATTR)) {
-    weight = FXFONT_FW_NORMAL;
+  if (!(flags & kFontUseExternAttr)) {
+    weight = pdfium::kFontWeightNormal;
     italic_angle = 0;
   }
   const ByteString subst_name = GetSubstName(name, is_truetype);
   if (subst_name == "Symbol" && !is_truetype) {
-    subst_font->m_Family = "Chrome Symbol";
-    subst_font->m_Charset = FX_Charset::kSymbol;
-    return UseInternalSubst(kSymbol, weight, italic_angle, 0, subst_font);
+    subst_font->SetFamily("Chrome Symbol");
+    subst_font->SetCharset(FX_Charset::kSymbol);
+    return UseInternalSubst(CFX_StandardFont::kSymbol, weight, italic_angle, 0,
+                            subst_font);
   }
   if (subst_name == "ZapfDingbats") {
-    subst_font->m_Family = "Chrome Dingbats";
-    subst_font->m_Charset = FX_Charset::kSymbol;
-    return UseInternalSubst(kDingbats, weight, italic_angle, 0, subst_font);
+    subst_font->SetFamily("Chrome Dingbats");
+    subst_font->SetCharset(FX_Charset::kSymbol);
+    return UseInternalSubst(CFX_StandardFont::kDingbats, weight, italic_angle,
+                            0, subst_font);
   }
-  int base_font = 0;
   ByteString family;
   ByteString style;
   bool has_comma = false;
-  bool has_hyphen = false;
+  std::optional<CFX_StandardFont::Index> std_font;
   {
-    absl::optional<size_t> pos = subst_name.Find(",");
+    std::optional<size_t> pos = subst_name.Find(",");
     if (pos.has_value()) {
       family = subst_name.First(pos.value());
-      GetStandardFontName(&family);
-      style = subst_name.Last(subst_name.GetLength() - (pos.value() + 1));
+      std_font = CFX_StandardFont::GetStandardFontIndex(family);
+      if (std_font) {
+        family = CFX_StandardFont::GetCanonicalFontName(*std_font);
+      }
+      style = subst_name.Substr(pos.value() + 1);
       has_comma = true;
     } else {
       family = subst_name;
+      std_font = CFX_StandardFont::GetStandardFontIndex(family);
     }
-  }
-  for (; base_font < kSymbol; base_font++) {
-    if (family == kBase14FontNames[base_font])
-      break;
   }
   int pitch_family;
   uint32_t nStyle;
-  bool is_style_available = false;
-  if (base_font < kSymbol) {
-    nStyle = GetStyleFromBaseFont(base_font);
-    pitch_family = GetPitchFamilyFromBaseFont(base_font);
+  bool has_hyphen = false;
+  std::optional<CFX_StandardFont::Index> base_font;
+  if (std_font.has_value() && std_font.value() < CFX_StandardFont::kSymbol) {
+    base_font = std_font.value();
+    nStyle = GetStyleFromBaseFont(*base_font);
+    pitch_family = GetPitchFamilyFromBaseFont(*base_font);
   } else {
-    base_font = kNumStandardFonts;
-    nStyle = FXFONT_NORMAL;
+    nStyle = pdfium::kFontStyleNormal;
     if (!has_comma) {
-      absl::optional<size_t> pos = family.ReverseFind('-');
+      std::optional<size_t> pos = family.ReverseFind('-');
       if (pos.has_value()) {
-        style = family.Last(family.GetLength() - (pos.value() + 1));
+        style = family.Substr(pos.value() + 1);
         family = family.First(pos.value());
         has_hyphen = true;
       }
@@ -639,15 +583,17 @@ RetainPtr<CFX_Face> CFX_FontMapper::FindSubstFont(const ByteString& name,
   }
 
   const int old_weight = weight;
-  if (FontStyleIsForceBold(nStyle))
-    weight = FXFONT_FW_BOLD;
-
-  if (ParseStyles(style, &is_style_available, &weight, &nStyle)) {
-    family = subst_name;
-    base_font = kNumStandardFonts;
+  if (FontStyleIsForceBold(nStyle)) {
+    weight = pdfium::kFontWeightBold;
   }
 
-  if (!m_pFontInfo) {
+  bool is_style_available = false;
+  if (ParseStyles(style, &is_style_available, &weight, &nStyle)) {
+    family = subst_name;
+    base_font = std::nullopt;
+  }
+
+  if (!font_info_) {
     return UseInternalSubst(base_font, old_weight, italic_angle, pitch_family,
                             subst_font);
   }
@@ -656,45 +602,58 @@ RetainPtr<CFX_Face> CFX_FontMapper::FindSubstFont(const ByteString& name,
   const bool is_cjk = FX_CharSetIsCJK(Charset);
   bool is_italic = FontStyleIsItalic(nStyle);
 
-  GetFontFamily(nStyle, &family);
+  const char* maybe_family = GetFontFamily(nStyle, family);
+  if (maybe_family) {
+    family = ByteString(maybe_family);
+  }
+
   ByteString match = MatchInstalledFonts(TT_NormalizeName(family));
   if (match.IsEmpty() && family != subst_name &&
       (!has_comma && (!has_hyphen || (has_hyphen && !is_style_available)))) {
     match = MatchInstalledFonts(TT_NormalizeName(subst_name));
   }
-  if (match.IsEmpty() && base_font >= kNumStandardFonts) {
+  if (match.IsEmpty() && !base_font.has_value()) {
     if (!is_cjk) {
       if (!CheckSupportThirdPartFont(family, &pitch_family)) {
         is_italic = italic_angle != 0;
-        weight = old_weight;
+        // When `skip_font_enumeration_` is true (version 2), CFX_FontMapper
+        // relies on `MapFont()` to handle font matching with the correct
+        // weight. Don't reset weight here as it would break bold/light font
+        // variants.
+        if (!skip_font_enumeration_) {
+          weight = old_weight;
+        }
       }
-      if (IsNarrowFontName(subst_name))
+      if (IsNarrowFontName(subst_name)) {
         family = kNarrowFamily;
+      }
     } else {
-      subst_font->m_bSubstCJK = true;
-      if (nStyle)
-        subst_font->m_WeightCJK = nStyle ? weight : FXFONT_FW_NORMAL;
-      if (FontStyleIsItalic(nStyle))
-        subst_font->m_bItalicCJK = true;
+      subst_font->SetSubstCJK(true);
+      if (nStyle) {
+        subst_font->SetWeightCJK(nStyle ? weight : pdfium::kFontWeightNormal);
+      }
+      if (FontStyleIsItalic(nStyle)) {
+        subst_font->SetItalicCJK(true);
+      }
+    }
+    if (FontStyleIsItalic(flags)) {
+      is_italic = true;
     }
   } else {
     italic_angle = 0;
-    if (nStyle == FXFONT_NORMAL)
-      weight = FXFONT_FW_NORMAL;
-  }
-
-  if (!match.IsEmpty() || base_font < kNumStandardFonts) {
-    if (!match.IsEmpty())
-      family = match;
-    if (base_font < kNumStandardFonts) {
-      base_font = AdjustBaseFontForStyle(base_font, nStyle);
-      family = kBase14FontNames[base_font];
+    if (nStyle == pdfium::kFontStyleNormal) {
+      weight = pdfium::kFontWeightNormal;
     }
-  } else if (FontStyleIsItalic(flags)) {
-    is_italic = true;
+    if (!match.IsEmpty()) {
+      family = match;
+    }
+    if (base_font.has_value()) {
+      base_font = AdjustBaseFontForStyle(*base_font, nStyle);
+      family = CFX_StandardFont::GetCanonicalFontName(*base_font);
+    }
   }
-  void* font_handle =
-      m_pFontInfo->MapFont(weight, is_italic, Charset, pitch_family, family);
+  void* font_handle = font_info_->MapFont(this, weight, is_italic, Charset,
+                                          pitch_family, family);
   if (font_handle) {
     return UseExternalSubst(font_handle, subst_name, weight, is_italic,
                             italic_angle, Charset, subst_font);
@@ -705,7 +664,7 @@ RetainPtr<CFX_Face> CFX_FontMapper::FindSubstFont(const ByteString& name,
     weight = old_weight;
   }
   if (!match.IsEmpty()) {
-    font_handle = m_pFontInfo->GetFont(match);
+    font_handle = font_info_->GetFont(match);
     if (!font_handle) {
       return UseInternalSubst(base_font, old_weight, italic_angle, pitch_family,
                               subst_font);
@@ -717,13 +676,14 @@ RetainPtr<CFX_Face> CFX_FontMapper::FindSubstFont(const ByteString& name,
   if (Charset == FX_Charset::kSymbol) {
 #if !BUILDFLAG(IS_WIN)
     if (subst_name == "Symbol") {
-      subst_font->m_Family = "Chrome Symbol";
-      subst_font->m_Charset = FX_Charset::kSymbol;
-      return UseInternalSubst(kSymbol, old_weight, italic_angle, pitch_family,
-                              subst_font);
+      subst_font->SetFamily("Chrome Symbol");
+      subst_font->SetCharset(FX_Charset::kSymbol);
+      return UseInternalSubst(CFX_StandardFont::kSymbol, old_weight,
+                              italic_angle, pitch_family, subst_font);
     }
 #endif
-    return FindSubstFont(family, is_truetype, flags & ~FXFONT_SYMBOLIC, weight,
+    return FindSubstFace(family, is_truetype,
+                         flags & ~pdfium::kFontStyleSymbolic, weight,
                          italic_angle, FX_CodePage::kDefANSI, subst_font);
   }
 
@@ -732,86 +692,91 @@ RetainPtr<CFX_Face> CFX_FontMapper::FindSubstFont(const ByteString& name,
                             subst_font);
   }
 
-  auto it = std::find_if(
-      m_FaceArray.begin(), m_FaceArray.end(), [Charset](const FaceData& face) {
-        return face.charset == static_cast<uint32_t>(Charset);
-      });
-  if (it == m_FaceArray.end()) {
+  auto it = std::ranges::find_if(face_array_, [Charset](const FaceData& face) {
+    return face.charset == static_cast<uint32_t>(Charset);
+  });
+  if (it == face_array_.end()) {
     return UseInternalSubst(base_font, old_weight, italic_angle, pitch_family,
                             subst_font);
   }
-  font_handle = m_pFontInfo->GetFont(it->name);
-  if (!font_handle)
+  font_handle = font_info_->GetFont(it->name);
+  if (!font_handle) {
     return nullptr;
+  }
   return UseExternalSubst(font_handle, subst_name, weight, is_italic,
                           italic_angle, Charset, subst_font);
 }
 
 size_t CFX_FontMapper::GetFaceSize() const {
-  return m_FaceArray.size();
+  return face_array_.size();
 }
 
 ByteString CFX_FontMapper::GetFaceName(size_t index) const {
-  CHECK_LT(index, m_FaceArray.size());
-  return m_FaceArray[index].name;
+  CHECK_LT(index, face_array_.size());
+  return face_array_[index].name;
 }
 
 bool CFX_FontMapper::HasInstalledFont(ByteStringView name) const {
-  for (const auto& font : m_InstalledTTFonts) {
-    if (font == name)
+  for (const auto& font : installed_ttfonts_) {
+    if (font == name) {
       return true;
+    }
   }
   return false;
 }
 
 bool CFX_FontMapper::HasLocalizedFont(ByteStringView name) const {
-  for (const auto& fontPair : m_LocalizedTTFonts) {
-    if (fontPair.first == name)
+  for (const auto& fontPair : localized_ttfonts_) {
+    if (fontPair.first == name) {
       return true;
+    }
   }
   return false;
 }
 
 #if BUILDFLAG(IS_WIN)
-absl::optional<ByteString> CFX_FontMapper::InstalledFontNameStartingWith(
+std::optional<ByteString> CFX_FontMapper::InstalledFontNameStartingWith(
     const ByteString& name) const {
-  for (const auto& thisname : m_InstalledTTFonts) {
-    if (thisname.First(name.GetLength()) == name)
+  for (const auto& thisname : installed_ttfonts_) {
+    if (thisname.First(name.GetLength()) == name) {
       return thisname;
+    }
   }
-  return absl::nullopt;
+  return std::nullopt;
 }
 
-absl::optional<ByteString> CFX_FontMapper::LocalizedFontNameStartingWith(
+std::optional<ByteString> CFX_FontMapper::LocalizedFontNameStartingWith(
     const ByteString& name) const {
-  for (const auto& thispair : m_LocalizedTTFonts) {
-    if (thispair.first.First(name.GetLength()) == name)
+  for (const auto& thispair : localized_ttfonts_) {
+    if (thispair.first.First(name.GetLength()) == name) {
       return thispair.second;
+    }
   }
-  return absl::nullopt;
+  return std::nullopt;
 }
 #endif  // BUILDFLAG(IS_WIN)
 
 #ifdef PDF_ENABLE_XFA
-FixedUninitDataVector<uint8_t> CFX_FontMapper::RawBytesForIndex(size_t index) {
-  CHECK_LT(index, m_FaceArray.size());
+FixedSizeDataVector<uint8_t> CFX_FontMapper::RawBytesForIndex(size_t index) {
+  CHECK_LT(index, face_array_.size());
 
-  void* font_handle = m_pFontInfo->MapFont(0, false, FX_Charset::kDefault, 0,
-                                           GetFaceName(index));
-  if (!font_handle)
-    return FixedUninitDataVector<uint8_t>();
-
-  ScopedFontDeleter scoped_font(m_pFontInfo.get(), font_handle);
-  size_t required_size = m_pFontInfo->GetFontData(font_handle, 0, {});
-  if (required_size == 0)
-    return FixedUninitDataVector<uint8_t>();
-
-  FixedUninitDataVector<uint8_t> result(required_size);
-  size_t actual_size =
-      m_pFontInfo->GetFontData(font_handle, 0, result.writable_span());
-  if (actual_size != required_size)
-    return FixedUninitDataVector<uint8_t>();
-
+  void* font_handle = font_info_->MapFont(this, 0, false, FX_Charset::kDefault,
+                                          0, GetFaceName(index));
+  if (!font_handle) {
+    return FixedSizeDataVector<uint8_t>();
+  }
+  ScopedFontDeleter scoped_font(font_info_.get(), font_handle);
+  size_t required_size =
+      font_info_->GetFontData(font_handle, SystemFontInfoIface::kTableNone, {});
+  if (required_size == 0) {
+    return FixedSizeDataVector<uint8_t>();
+  }
+  auto result = FixedSizeDataVector<uint8_t>::Uninit(required_size);
+  size_t actual_size = font_info_->GetFontData(
+      font_handle, SystemFontInfoIface::kTableNone, result.span());
+  if (actual_size != required_size) {
+    return FixedSizeDataVector<uint8_t>();
+  }
   return result;
 }
 #endif  // PDF_ENABLE_XFA
@@ -821,32 +786,35 @@ RetainPtr<CFX_Face> CFX_FontMapper::GetCachedTTCFace(void* font_handle,
                                                      size_t data_size) {
   CHECK_GE(ttc_size, data_size);
   uint32_t checksum = GetChecksumFromTT(font_handle);
-  RetainPtr<CFX_FontMgr::FontDesc> pFontDesc =
-      m_pFontMgr->GetCachedTTCFontDesc(ttc_size, checksum);
-  if (!pFontDesc) {
-    FixedUninitDataVector<uint8_t> font_data(ttc_size);
-    size_t size = m_pFontInfo->GetFontData(font_handle, kTableTTCF,
-                                           font_data.writable_span());
-    if (size != ttc_size)
+  RetainPtr<FontCacheEntry> cache_entry =
+      GetTTCFontCacheEntry(ttc_size, checksum);
+  if (!cache_entry) {
+    auto font_data = FixedSizeDataVector<uint8_t>::Uninit(ttc_size);
+    size_t size = font_info_->GetFontData(
+        font_handle, SystemFontInfoIface::kTableTTCF, font_data.span());
+    if (size != ttc_size) {
       return nullptr;
+    }
 
-    pFontDesc = m_pFontMgr->AddCachedTTCFontDesc(ttc_size, checksum,
-                                                 std::move(font_data));
+    cache_entry =
+        AddTTCFontCacheEntry(ttc_size, checksum, std::move(font_data));
   }
+  CHECK_EQ(ttc_size, cache_entry->FontStream()->span().size());
   size_t font_offset = ttc_size - data_size;
-  size_t face_index =
-      GetTTCIndex(pFontDesc->FontData().first(ttc_size), font_offset);
-  RetainPtr<CFX_Face> pFace(pFontDesc->GetFace(face_index));
-  if (pFace)
-    return pFace;
+  uint32_t face_index =
+      GetTTCIndex(cache_entry->FontStream()->span(), font_offset);
+  RetainPtr<CFX_Face> face(cache_entry->GetFace(face_index));
+  if (face) {
+    return face;
+  }
 
-  pFace = m_pFontMgr->NewFixedFace(
-      pFontDesc, pFontDesc->FontData().first(ttc_size), face_index);
-  if (!pFace)
+  face = CFX_Face::New(cache_entry, cache_entry->FontStream(), face_index);
+  if (!face) {
     return nullptr;
+  }
 
-  pFontDesc->SetFace(face_index, pFace.Get());
-  return pFace;
+  cache_entry->SetFace(face_index, face.Get());
+  return face;
 }
 
 RetainPtr<CFX_Face> CFX_FontMapper::GetCachedFace(void* font_handle,
@@ -854,60 +822,82 @@ RetainPtr<CFX_Face> CFX_FontMapper::GetCachedFace(void* font_handle,
                                                   int weight,
                                                   bool is_italic,
                                                   size_t data_size) {
-  RetainPtr<CFX_FontMgr::FontDesc> pFontDesc =
-      m_pFontMgr->GetCachedFontDesc(subst_name, weight, is_italic);
-  if (!pFontDesc) {
-    FixedUninitDataVector<uint8_t> font_data(data_size);
-    size_t size =
-        m_pFontInfo->GetFontData(font_handle, 0, font_data.writable_span());
-    if (size != data_size)
+  RetainPtr<FontCacheEntry> cache_entry =
+      GetFontCacheEntry(subst_name, weight, is_italic);
+  if (!cache_entry) {
+    auto font_data = FixedSizeDataVector<uint8_t>::Uninit(data_size);
+    size_t size = font_info_->GetFontData(
+        font_handle, SystemFontInfoIface::kTableNone, font_data.span());
+    if (size != data_size) {
       return nullptr;
+    }
 
-    pFontDesc = m_pFontMgr->AddCachedFontDesc(subst_name, weight, is_italic,
-                                              std::move(font_data));
+    cache_entry =
+        AddFontCacheEntry(subst_name, weight, is_italic, std::move(font_data));
   }
-  RetainPtr<CFX_Face> pFace(pFontDesc->GetFace(0));
-  if (pFace)
-    return pFace;
+  RetainPtr<CFX_Face> face(cache_entry->GetFace(0));
+  if (face) {
+    return face;
+  }
 
-  pFace = m_pFontMgr->NewFixedFace(pFontDesc,
-                                   pFontDesc->FontData().first(data_size), 0);
-  if (!pFace)
+  face = CFX_Face::New(cache_entry, cache_entry->FontStream(), 0);
+  if (!face) {
     return nullptr;
+  }
 
-  pFontDesc->SetFace(0, pFace.Get());
-  return pFace;
+  cache_entry->SetFace(0, face.Get());
+  return face;
 }
 
-// static
-absl::optional<CFX_FontMapper::StandardFont>
-CFX_FontMapper::GetStandardFontName(ByteString* name) {
-  const auto* end = std::end(kAltFontNames);
-  const auto* found =
-      std::lower_bound(std::begin(kAltFontNames), end, name->c_str(),
-                       [](const AltFontName& element, const char* name) {
-                         return FXSYS_stricmp(element.m_pName, name) < 0;
-                       });
-  if (found == end || FXSYS_stricmp(found->m_pName, name->c_str()))
-    return absl::nullopt;
+CFX_FontMapper::FontCacheEntry::FontCacheEntry(
+    FixedSizeDataVector<uint8_t>&& data)
+    : font_stream_(pdfium::MakeRetain<CFX_ReadOnlyFixedSizeDataVectorStream>(
+          std::move(data))) {}
 
-  *name = kBase14FontNames[static_cast<size_t>(found->m_Index)];
-  return found->m_Index;
+CFX_FontMapper::FontCacheEntry::~FontCacheEntry() = default;
+
+void CFX_FontMapper::FontCacheEntry::SetFace(uint32_t face_index,
+                                             CFX_Face* face) {
+  CHECK_LT(face_index, std::size(ttc_faces_));
+  ttc_faces_[face_index].Reset(face);
 }
 
-// static
-bool CFX_FontMapper::IsStandardFontName(const ByteString& name) {
-  return pdfium::Contains(kBase14FontNames, name);
+CFX_Face* CFX_FontMapper::FontCacheEntry::GetFace(uint32_t face_index) const {
+  CHECK_LT(face_index, std::size(ttc_faces_));
+  return ttc_faces_[face_index].Get();
 }
 
-// static
-bool CFX_FontMapper::IsSymbolicFont(StandardFont font) {
-  return font == StandardFont::kSymbol || font == StandardFont::kDingbats;
+RetainPtr<CFX_FontMapper::FontCacheEntry> CFX_FontMapper::GetFontCacheEntry(
+    const ByteString& face_name,
+    int weight,
+    bool italic) {
+  auto it = face_map_.find({face_name, weight, italic});
+  return it != face_map_.end() ? pdfium::WrapRetain(it->second.Get()) : nullptr;
 }
 
-// static
-bool CFX_FontMapper::IsFixedFont(StandardFont font) {
-  return font == StandardFont::kCourier || font == StandardFont::kCourierBold ||
-         font == StandardFont::kCourierBoldOblique ||
-         font == StandardFont::kCourierOblique;
+RetainPtr<CFX_FontMapper::FontCacheEntry> CFX_FontMapper::AddFontCacheEntry(
+    const ByteString& face_name,
+    int weight,
+    bool italic,
+    FixedSizeDataVector<uint8_t> data) {
+  auto cache_entry = pdfium::MakeRetain<FontCacheEntry>(std::move(data));
+  face_map_[{face_name, weight, italic}].Reset(cache_entry.Get());
+  return cache_entry;
+}
+
+RetainPtr<CFX_FontMapper::FontCacheEntry> CFX_FontMapper::GetTTCFontCacheEntry(
+    size_t ttc_size,
+    uint32_t checksum) {
+  auto it = ttc_face_map_.find({ttc_size, checksum});
+  return it != ttc_face_map_.end() ? pdfium::WrapRetain(it->second.Get())
+                                   : nullptr;
+}
+
+RetainPtr<CFX_FontMapper::FontCacheEntry> CFX_FontMapper::AddTTCFontCacheEntry(
+    size_t ttc_size,
+    uint32_t checksum,
+    FixedSizeDataVector<uint8_t> data) {
+  auto new_entry = pdfium::MakeRetain<FontCacheEntry>(std::move(data));
+  ttc_face_map_[{ttc_size, checksum}].Reset(new_entry.Get());
+  return new_entry;
 }

@@ -7,15 +7,16 @@
 bool ParseSwitchKeyValue(const std::string& arg,
                          const std::string& key,
                          std::string* value) {
-  if (arg.size() <= key.size() || arg.compare(0, key.size(), key) != 0)
+  if (arg.size() <= key.size() || arg.compare(0, key.size(), key) != 0) {
     return false;
+  }
 
   *value = arg.substr(key.size());
   return true;
 }
 
 FPDF_RENDERER_TYPE GetDefaultRendererType() {
-#if defined(_SKIA_SUPPORT_)
+#if defined(PDF_USE_SKIA)
   return FPDF_RENDERERTYPE_SKIA;
 #else
   return FPDF_RENDERERTYPE_AGG;

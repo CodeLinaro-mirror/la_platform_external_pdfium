@@ -6,33 +6,27 @@
 
 #include "core/fxcrt/fx_number.h"
 
-#include <ctype.h>
-
 #include <limits>
+#include <variant>
 
 #include "core/fxcrt/fx_extension.h"
 #include "core/fxcrt/fx_safe_types.h"
 #include "core/fxcrt/fx_string.h"
-#include "third_party/base/numerics/safe_conversions.h"
+#include "core/fxcrt/numerics/safe_conversions.h"
 
-FX_Number::FX_Number()
-    : m_bIsInteger(true), m_bIsSigned(false), m_UnsignedValue(0) {}
+FX_Number::FX_Number() = default;
 
-FX_Number::FX_Number(int32_t value)
-    : m_bIsInteger(true), m_bIsSigned(true), m_SignedValue(value) {}
+FX_Number::FX_Number(int32_t value) : value_(value) {}
 
-FX_Number::FX_Number(float value)
-    : m_bIsInteger(false), m_bIsSigned(true), m_FloatValue(value) {}
+FX_Number::FX_Number(float value) : value_(value) {}
 
-FX_Number::FX_Number(ByteStringView strc)
-    : m_bIsInteger(true), m_bIsSigned(false), m_UnsignedValue(0) {
-  if (strc.IsEmpty())
+FX_Number::FX_Number(ByteStringView strc) {
+  if (strc.IsEmpty()) {
     return;
+  }
 
   if (strc.Contains('.')) {
-    m_bIsInteger = false;
-    m_bIsSigned = true;
-    m_FloatValue = StringToFloat(strc);
+    value_ = StringToFloat(strc);
     return;
   }
 
@@ -40,39 +34,41 @@ FX_Number::FX_Number(ByteStringView strc)
   // for things like the Permissions on the encryption hash the number is
   // actually an unsigned value. We use a uint32_t so we can deal with the
   // unsigned and then check for overflow if the user actually signed the value.
-  // The Permissions flag is listed in Table 3.20 PDF 1.7 spec.
+  // The Permissions flag is listed in ISO 32000-1:2008 spec, table 22.
   FX_SAFE_UINT32 unsigned_val = 0;
+  bool bIsSigned = false;
   bool bNegative = false;
   size_t cc = 0;
   if (strc[0] == '+') {
+    bIsSigned = true;
     cc++;
-    m_bIsSigned = true;
   } else if (strc[0] == '-') {
+    bIsSigned = true;
     bNegative = true;
-    m_bIsSigned = true;
     cc++;
   }
 
-  for (; cc < strc.GetLength() && isdigit(strc[cc]); ++cc) {
+  for (; cc < strc.GetLength() && FXSYS_IsDecimalDigit(strc.CharAt(cc)); ++cc) {
     // Deliberately not using FXSYS_DecimalCharToInt() in a tight loop to avoid
-    // a duplicate isdigit() call. Note that the order of operation is
-    // important to avoid unintentional overflows.
-    unsigned_val = unsigned_val * 10 + (strc[cc] - '0');
+    // a duplicate FXSYS_IsDecimalDigit() call. Note that the order of operation
+    // is important to avoid unintentional overflows.
+    unsigned_val = unsigned_val * 10 + (strc.CharAt(cc) - '0');
   }
 
   uint32_t uValue = unsigned_val.ValueOrDefault(0);
-  if (!m_bIsSigned) {
-    m_UnsignedValue = uValue;
+  if (!bIsSigned) {
+    value_ = uValue;
     return;
   }
 
   // We have a sign, so if the value was greater then the signed integer
   // limits, then we've overflowed and must reset to the default value.
-  constexpr uint32_t uLimit =
+  static constexpr uint32_t uLimit =
       static_cast<uint32_t>(std::numeric_limits<int>::max());
 
-  if (uValue > (bNegative ? uLimit + 1 : uLimit))
+  if (uValue > (bNegative ? uLimit + 1 : uLimit)) {
     uValue = 0;
+  }
 
   // Switch back to the int space so we can flip to a negative if we need.
   int32_t value = static_cast<int32_t>(uValue);
@@ -82,24 +78,38 @@ FX_Number::FX_Number(ByteStringView strc)
     // becomes -2147483648. For this case, avoid undefined behavior, because
     // an int32_t cannot represent 2147483648.
     static constexpr int kMinInt = std::numeric_limits<int>::min();
-    m_SignedValue = LIKELY(value != kMinInt) ? -value : kMinInt;
+    value_ = LIKELY(value != kMinInt) ? -value : kMinInt;
   } else {
-    m_SignedValue = value;
+    value_ = value;
   }
+}
+
+bool FX_Number::IsInteger() const {
+  return std::holds_alternative<uint32_t>(value_) ||
+         std::holds_alternative<int32_t>(value_);
+}
+
+bool FX_Number::IsSigned() const {
+  return std::holds_alternative<int32_t>(value_) ||
+         std::holds_alternative<float>(value_);
 }
 
 int32_t FX_Number::GetSigned() const {
-  if (m_bIsInteger) {
-    return m_SignedValue;
+  if (std::holds_alternative<uint32_t>(value_)) {
+    return static_cast<int32_t>(std::get<uint32_t>(value_));
   }
-
-  return pdfium::base::saturated_cast<int32_t>(m_FloatValue);
+  if (std::holds_alternative<int32_t>(value_)) {
+    return std::get<int32_t>(value_);
+  }
+  return pdfium::saturated_cast<int32_t>(std::get<float>(value_));
 }
 
 float FX_Number::GetFloat() const {
-  if (!m_bIsInteger)
-    return m_FloatValue;
-
-  return m_bIsSigned ? static_cast<float>(m_SignedValue)
-                     : static_cast<float>(m_UnsignedValue);
+  if (std::holds_alternative<uint32_t>(value_)) {
+    return static_cast<float>(std::get<uint32_t>(value_));
+  }
+  if (std::holds_alternative<int32_t>(value_)) {
+    return static_cast<float>(std::get<int32_t>(value_));
+  }
+  return std::get<float>(value_);
 }

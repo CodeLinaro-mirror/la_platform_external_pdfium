@@ -18,42 +18,36 @@ CPDF_PageObject::Type CPDF_PathObject::GetType() const {
 }
 
 void CPDF_PathObject::Transform(const CFX_Matrix& matrix) {
-  m_Matrix.Concat(matrix);
+  matrix_.Concat(matrix);
   CalcBoundingBox();
   SetDirty(true);
-}
-
-bool CPDF_PathObject::IsPath() const {
-  return true;
 }
 
 CPDF_PathObject* CPDF_PathObject::AsPath() {
   return this;
 }
 
-const CPDF_PathObject* CPDF_PathObject::AsPath() const {
-  return this;
-}
-
 void CPDF_PathObject::CalcBoundingBox() {
-  if (!m_Path.HasRef())
+  if (!path_.HasRef()) {
     return;
-  CFX_FloatRect rect;
-  float width = m_GraphState.GetLineWidth();
-  if (m_bStroke && width != 0) {
-    rect =
-        m_Path.GetBoundingBoxForStrokePath(width, m_GraphState.GetMiterLimit());
-  } else {
-    rect = m_Path.GetBoundingBox();
   }
-  rect = m_Matrix.TransformRect(rect);
+  CFX_FloatRect rect;
+  float width = graph_state().GetLineWidth();
+  if (stroke_ && width != 0) {
+    rect =
+        path_.GetBoundingBoxForStrokePath(width, graph_state().GetMiterLimit());
+  } else {
+    rect = path_.GetBoundingBox();
+  }
+  rect = matrix_.TransformRect(rect);
 
-  if (width == 0 && m_bStroke)
+  if (width == 0 && stroke_) {
     rect.Inflate(0.5f, 0.5f);
+  }
   SetRect(rect);
 }
 
 void CPDF_PathObject::SetPathMatrix(const CFX_Matrix& matrix) {
-  m_Matrix = matrix;
+  matrix_ = matrix;
   CalcBoundingBox();
 }

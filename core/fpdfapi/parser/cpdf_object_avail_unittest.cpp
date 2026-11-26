@@ -13,26 +13,13 @@
 #include "core/fpdfapi/parser/cpdf_read_validator.h"
 #include "core/fpdfapi/parser/cpdf_reference.h"
 #include "core/fpdfapi/parser/cpdf_string.h"
+#include "core/fxcrt/check.h"
 #include "core/fxcrt/fx_stream.h"
+#include "core/fxcrt/notreached.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "testing/invalid_seekable_read_stream.h"
-#include "third_party/base/check.h"
-#include "third_party/base/notreached.h"
 
 namespace {
-
-class TestReadValidator final : public CPDF_ReadValidator {
- public:
-  CONSTRUCT_VIA_MAKE_RETAIN;
-
-  void SimulateReadError() { ReadBlockAtOffset({}, 0); }
-
- private:
-  TestReadValidator()
-      : CPDF_ReadValidator(pdfium::MakeRetain<InvalidSeekableReadStream>(100),
-                           nullptr) {}
-  ~TestReadValidator() override = default;
-};
 
 class TestHolder final : public CPDF_IndirectObjectHolder {
  public:
@@ -40,18 +27,23 @@ class TestHolder final : public CPDF_IndirectObjectHolder {
     Unavailable,
     Available,
   };
-  TestHolder() : validator_(pdfium::MakeRetain<TestReadValidator>()) {}
+  TestHolder()
+      : validator_(pdfium::MakeRetain<CPDF_ReadValidator>(
+            pdfium::MakeRetain<InvalidSeekableReadStream>(100),
+            nullptr)) {}
   ~TestHolder() override = default;
 
   // CPDF_IndirectObjectHolder overrides:
   RetainPtr<CPDF_Object> ParseIndirectObject(uint32_t objnum) override {
     auto it = objects_data_.find(objnum);
-    if (it == objects_data_.end())
+    if (it == objects_data_.end()) {
       return nullptr;
+    }
 
     ObjectData& obj_data = it->second;
     if (obj_data.state == ObjectState::Unavailable) {
-      validator_->SimulateReadError();
+      // Simulate an error via a read from an InvalidSeekableReadStream.
+      validator_->ReadBlockAtOffset({}, 0);
       return nullptr;
     }
     return obj_data.object;
@@ -78,8 +70,9 @@ class TestHolder final : public CPDF_IndirectObjectHolder {
 
   CPDF_Object* GetTestObject(uint32_t objnum) {
     auto it = objects_data_.find(objnum);
-    if (it == objects_data_.end())
+    if (it == objects_data_.end()) {
       return nullptr;
+    }
     return it->second.object.Get();
   }
 
@@ -89,17 +82,14 @@ class TestHolder final : public CPDF_IndirectObjectHolder {
     ObjectState state = ObjectState::Unavailable;
   };
   std::map<uint32_t, ObjectData> objects_data_;
-  RetainPtr<TestReadValidator> validator_;
+  RetainPtr<CPDF_ReadValidator> validator_;
 };
 
 class CPDF_ObjectAvailFailOnExclude final : public CPDF_ObjectAvail {
  public:
   using CPDF_ObjectAvail::CPDF_ObjectAvail;
   ~CPDF_ObjectAvailFailOnExclude() override = default;
-  bool ExcludeObject(const CPDF_Object* object) const override {
-    NOTREACHED();
-    return false;
-  }
+  bool ExcludeObject(const CPDF_Object* object) const override { NOTREACHED(); }
 };
 
 class CPDF_ObjectAvailExcludeArray final : public CPDF_ObjectAvail {
@@ -129,7 +119,7 @@ class CPDF_ObjectAvailExcludeTypeKey final : public CPDF_ObjectAvail {
 
 TEST(ObjectAvailTest, OneObject) {
   TestHolder holder;
-  holder.AddObject(1, pdfium::MakeRetain<CPDF_String>(nullptr, "string", false),
+  holder.AddObject(1, pdfium::MakeRetain<CPDF_String>(nullptr, "string"),
                    TestHolder::ObjectState::Unavailable);
   CPDF_ObjectAvail avail(holder.GetValidator(), &holder, 1);
   EXPECT_EQ(CPDF_DataAvail::kDataNotAvailable, avail.CheckAvail());
@@ -141,7 +131,7 @@ TEST(ObjectAvailTest, OneReferencedObject) {
   TestHolder holder;
   holder.AddObject(1, pdfium::MakeRetain<CPDF_Reference>(&holder, 2),
                    TestHolder::ObjectState::Unavailable);
-  holder.AddObject(2, pdfium::MakeRetain<CPDF_String>(nullptr, "string", false),
+  holder.AddObject(2, pdfium::MakeRetain<CPDF_String>(nullptr, "string"),
                    TestHolder::ObjectState::Unavailable);
   CPDF_ObjectAvail avail(holder.GetValidator(), &holder, 1);
   EXPECT_EQ(CPDF_DataAvail::kDataNotAvailable, avail.CheckAvail());
@@ -246,8 +236,7 @@ TEST(ObjectAvailTest, Exclude) {
 
   // Add string, which is refered by array item. It is should not be checked.
   holder.AddObject(
-      3,
-      pdfium::MakeRetain<CPDF_String>(nullptr, "Not available string", false),
+      3, pdfium::MakeRetain<CPDF_String>(nullptr, "Not available string"),
       TestHolder::ObjectState::Unavailable);
   CPDF_ObjectAvailExcludeArray avail(holder.GetValidator(), &holder, 1);
   EXPECT_EQ(CPDF_DataAvail::kDataAvailable, avail.CheckAvail());
@@ -265,17 +254,15 @@ TEST(ObjectAvailTest, ReadErrorOnExclude) {
   holder.GetTestObject(2)->GetMutableDict()->SetNewFor<CPDF_Reference>(
       "Type", &holder, 3);
   // The value of "Type" key is not available at start
-  holder.AddObject(
-      3, pdfium::MakeRetain<CPDF_String>(nullptr, "Exclude me", false),
-      TestHolder::ObjectState::Unavailable);
+  holder.AddObject(3, pdfium::MakeRetain<CPDF_String>(nullptr, "Exclude me"),
+                   TestHolder::ObjectState::Unavailable);
 
   holder.GetTestObject(2)->GetMutableDict()->SetNewFor<CPDF_Reference>(
       "OtherData", &holder, 4);
   // Add string, which is referred by dictionary item. It is should not be
   // checked, because the dictionary with it, should be skipped.
   holder.AddObject(
-      4,
-      pdfium::MakeRetain<CPDF_String>(nullptr, "Not available string", false),
+      4, pdfium::MakeRetain<CPDF_String>(nullptr, "Not available string"),
       TestHolder::ObjectState::Unavailable);
 
   CPDF_ObjectAvailExcludeTypeKey avail(holder.GetValidator(), &holder, 1);
@@ -304,7 +291,7 @@ TEST(ObjectAvailTest, IgnoreNotExistsObject) {
 
 TEST(ObjectAvailTest, CheckTwice) {
   TestHolder holder;
-  holder.AddObject(1, pdfium::MakeRetain<CPDF_String>(nullptr, "string", false),
+  holder.AddObject(1, pdfium::MakeRetain<CPDF_String>(nullptr, "string"),
                    TestHolder::ObjectState::Unavailable);
 
   CPDF_ObjectAvail avail(holder.GetValidator(), &holder, 1);
@@ -326,7 +313,7 @@ TEST(ObjectAvailTest, SelfReferedInlinedObject) {
           "Dict");
 
   root->SetNewFor<CPDF_Reference>("Self", &holder, 1);
-  holder.AddObject(2, pdfium::MakeRetain<CPDF_String>(nullptr, "Data", false),
+  holder.AddObject(2, pdfium::MakeRetain<CPDF_String>(nullptr, "Data"),
                    TestHolder::ObjectState::Unavailable);
 
   CPDF_ObjectAvail avail(holder.GetValidator(), &holder, root);

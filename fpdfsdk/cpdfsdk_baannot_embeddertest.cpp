@@ -4,65 +4,66 @@
 
 #include <vector>
 
+#include "core/fxcrt/check.h"
+#include "core/fxcrt/check_op.h"
 #include "fpdfsdk/cpdfsdk_annotiterator.h"
 #include "fpdfsdk/cpdfsdk_baannot.h"
 #include "fpdfsdk/cpdfsdk_formfillenvironment.h"
 #include "fpdfsdk/cpdfsdk_helpers.h"
 #include "fpdfsdk/cpdfsdk_pageview.h"
 #include "testing/embedder_test.h"
-#include "third_party/base/check.h"
-#include "third_party/base/check_op.h"
 
-class CPDFSDK_BAAnnotTest : public EmbedderTest {
+class CPDFSDKBAAnnotTest : public EmbedderTest {
  public:
   void SetUp() override {
     EmbedderTest::SetUp();
-    SetUpBAAnnot();
-  }
-
-  void TearDown() override {
-    UnloadPage(m_page);
-    EmbedderTest::TearDown();
-  }
-
-  void SetUpBAAnnot() {
     ASSERT_TRUE(OpenDocument("links_highlights_annots.pdf"));
-    m_page = LoadPage(0);
-    ASSERT_TRUE(m_page);
-
-    m_pFormFillEnv =
-        CPDFSDKFormFillEnvironmentFromFPDFFormHandle(form_handle());
-    ASSERT_TRUE(m_pFormFillEnv);
-    m_pPageView =
-        m_pFormFillEnv->GetOrCreatePageView(IPDFPageFromFPDFPage(m_page));
-    ASSERT_TRUE(m_pPageView);
   }
 
-  CPDFSDK_FormFillEnvironment* GetFormFillEnv() const { return m_pFormFillEnv; }
-  CPDFSDK_PageView* GetPageView() const { return m_pPageView; }
+  [[nodiscard]] ScopedPage SetUpBAAnnot() {
+    ScopedPage page = LoadScopedPage(0);
+    if (!page) {
+      return ScopedPage();
+    }
+    form_fill_env_ =
+        CPDFSDKFormFillEnvironmentFromFPDFFormHandle(form_handle());
+    if (!form_fill_env_) {
+      return ScopedPage();
+    }
+
+    page_view_ =
+        form_fill_env_->GetOrCreatePageView(IPDFPageFromFPDFPage(page.get()));
+    CHECK(page_view_);
+    return page;
+  }
+
+  CPDFSDK_FormFillEnvironment* GetFormFillEnv() const { return form_fill_env_; }
+  CPDFSDK_PageView* GetPageView() const { return page_view_; }
 
   CPDFSDK_Annot* GetNthFocusableAnnot(size_t n) {
-    DCHECK_NE(n, 0);
+    CHECK_NE(n, 0);
     CPDFSDK_AnnotIterator ai(GetPageView(),
-                             m_pFormFillEnv->GetFocusableAnnotSubtypes());
+                             form_fill_env_->GetFocusableAnnotSubtypes());
     CPDFSDK_Annot* pAnnot = ai.GetFirstAnnot();
-    DCHECK(pAnnot);
+    CHECK(pAnnot);
 
     for (size_t i = 1; i < n; i++) {
       pAnnot = ai.GetNextAnnot(pAnnot);
-      DCHECK(pAnnot);
+      CHECK(pAnnot);
     }
 
     return pAnnot;
   }
 
  private:
-  FPDF_PAGE m_page = nullptr;
-  CPDFSDK_PageView* m_pPageView = nullptr;
-  CPDFSDK_FormFillEnvironment* m_pFormFillEnv = nullptr;
+  CPDFSDK_PageView* page_view_ = nullptr;
+  CPDFSDK_FormFillEnvironment* form_fill_env_ = nullptr;
 };
 
-TEST_F(CPDFSDK_BAAnnotTest, TabToLinkOrHighlightAnnot) {
+TEST_F(CPDFSDKBAAnnotTest, TabToLinkOrHighlightAnnot) {
+  ScopedPage page = SetUpBAAnnot();
+  ASSERT_TRUE(page);
+
   std::vector<CPDF_Annot::Subtype> focusable_annot_types = {
       CPDF_Annot::Subtype::WIDGET, CPDF_Annot::Subtype::LINK,
       CPDF_Annot::Subtype::HIGHLIGHT};

@@ -7,14 +7,14 @@
 #include <memory>
 #include <string>
 
+#include "core/fxcrt/check_op.h"
+#include "core/fxcrt/compiler_specific.h"
 #include "fpdfsdk/cpdfsdk_helpers.h"
 #include "fpdfsdk/fpdfxfa/cpdfxfa_context.h"
 #include "fxjs/fxv8.h"
 #include "fxjs/xfa/cfxjse_engine.h"
 #include "fxjs/xfa/cfxjse_isolatetracker.h"
-#include "fxjs/xfa/cfxjse_value.h"
 #include "testing/gtest/include/gtest/gtest.h"
-#include "third_party/base/check_op.h"
 #include "v8/include/v8-container.h"
 #include "v8/include/v8-local-handle.h"
 #include "v8/include/v8-value.h"
@@ -35,17 +35,20 @@ void XFAJSEmbedderTest::TearDown() {
 }
 
 CXFA_Document* XFAJSEmbedderTest::GetXFADocument() const {
-  auto* pDoc = CPDFDocumentFromFPDFDocument(document());
-  if (!pDoc)
+  auto* doc = CPDFDocumentFromFPDFDocument(document());
+  if (!doc) {
     return nullptr;
+  }
 
-  auto* pContext = static_cast<CPDFXFA_Context*>(pDoc->GetExtension());
-  if (!pContext)
+  auto* context = static_cast<CPDFXFA_Context*>(doc->GetExtension());
+  if (!context) {
     return nullptr;
+  }
 
-  CXFA_FFDoc* pFFDoc = pContext->GetXFADoc();
-  if (!pFFDoc)
+  CXFA_FFDoc* pFFDoc = context->GetXFADoc();
+  if (!pFFDoc) {
     return nullptr;
+  }
 
   return pFFDoc->GetXFADoc();
 }
@@ -56,7 +59,7 @@ v8::Local<v8::Value> XFAJSEmbedderTest::GetValue() const {
 
 bool XFAJSEmbedderTest::OpenDocumentWithOptions(
     const std::string& filename,
-    const char* password,
+    const ByteString& password,
     LinearizeOption linearize_option,
     JavaScriptOption javascript_option) {
   // JS required for XFA.
@@ -65,35 +68,41 @@ bool XFAJSEmbedderTest::OpenDocumentWithOptions(
           filename, password, linearize_option, javascript_option)) {
     return false;
   }
-  CXFA_Document* pDoc = GetXFADocument();
-  if (!pDoc)
+  CXFA_Document* doc = GetXFADocument();
+  if (!doc) {
     return false;
+  }
 
-  script_context_ = pDoc->GetScriptContext();
+  script_context_ = doc->GetScriptContext();
   return true;
 }
 
 bool XFAJSEmbedderTest::Execute(ByteStringView input) {
   CFXJSE_ScopeUtil_IsolateHandleContext scope(
       script_context_->GetJseContextForTest());
-  if (ExecuteHelper(input))
+  if (ExecuteHelper(input)) {
     return true;
+  }
 
-  fprintf(stderr, "FormCalc: %.*s\n", static_cast<int>(input.GetLength()),
-          input.unterminated_c_str());
+  UNSAFE_TODO(fprintf(stderr, "FormCalc: %.*s\n",
+                      static_cast<int>(input.GetLength()),
+                      input.unterminated_c_str()));
 
   v8::Local<v8::Value> result = GetValue();
-  if (!fxv8::IsArray(result))
+  if (!fxv8::IsArray(result)) {
     return false;
+  }
 
   v8::Local<v8::Value> msg = fxv8::ReentrantGetArrayElementHelper(
       isolate(), result.As<v8::Array>(), 1);
-  if (!fxv8::IsString(msg))
+  if (!fxv8::IsString(msg)) {
     return false;
+  }
 
   WideString str = fxv8::ReentrantToWideStringHelper(isolate(), msg);
-  if (!str.IsEmpty())
-    fprintf(stderr, "JS ERROR: %ls\n", str.c_str());
+  if (!str.IsEmpty()) {
+    UNSAFE_TODO(fprintf(stderr, "JS ERROR: %ls\n", str.c_str()));
+  }
   return false;
 }
 
@@ -104,10 +113,16 @@ bool XFAJSEmbedderTest::ExecuteSilenceFailure(ByteStringView input) {
 }
 
 bool XFAJSEmbedderTest::ExecuteHelper(ByteStringView input) {
-  auto value = std::make_unique<CFXJSE_Value>();
-  bool ret = script_context_->RunScript(
+  CFXJSE_Context::ExecutionResult exec_result = script_context_->RunScript(
       CXFA_Script::Type::Formcalc, WideString::FromUTF8(input).AsStringView(),
-      value.get(), GetXFADocument()->GetRoot());
-  value_.Reset(isolate(), value->GetValue(isolate()));
-  return ret;
+      GetXFADocument()->GetRoot());
+  value_.Reset(isolate(),
+               v8::Local<v8::Value>::New(isolate(), exec_result.value));
+  return exec_result.status;
+}
+
+void XFAJSEmbedderTest::ForceCppGarbageCollection() {
+  auto* doc = CPDFDocumentFromFPDFDocument(document());
+  auto* context = static_cast<CPDFXFA_Context*>(doc->GetExtension());
+  FXGC_ForceGarbageCollection(context->GetGCHeap());
 }
