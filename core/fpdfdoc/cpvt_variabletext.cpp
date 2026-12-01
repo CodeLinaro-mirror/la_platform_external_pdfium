@@ -15,6 +15,7 @@
 #include "core/fpdfdoc/cpvt_word.h"
 #include "core/fpdfdoc/cpvt_wordinfo.h"
 #include "core/fpdfdoc/ipvt_fontmap.h"
+#include "core/fxcrt/autorestorer.h"
 #include "core/fxcrt/check.h"
 #include "core/fxcrt/compiler_specific.h"
 #include "core/fxcrt/fx_codepage.h"
@@ -52,7 +53,7 @@ int CPVT_VariableText::Provider::GetCharWidth(int32_t nFontIndex,
     return 0;
   }
 
-  return pPDFFont->GetCharWidthF(charcode);
+  return pPDFFont->GetCharWidth(charcode);
 }
 
 int32_t CPVT_VariableText::Provider::GetTypeAscent(int32_t nFontIndex) {
@@ -99,6 +100,21 @@ void CPVT_VariableText::Iterator::SetAt(const CPVT_WordPlace& place) {
   cur_pos_ = place;
 }
 
+float CPVT_VariableText::Iterator::GetLineCaretX(const CPVT_Line& line) {
+  AutoRestorer<CPVT_WordPlace> scoped_set_at(&cur_pos_);
+  SetAt(line.lineplace);
+
+  if (NextWord()) {
+    CPVT_Word first_word;
+    if (GetWord(first_word) && GetWordPlace().LineCmp(line.lineplace) == 0 &&
+        first_word.is_rtl()) {
+      return line.ptLine.x + line.fLineWidth;
+    }
+  }
+
+  return line.ptLine.x;
+}
+
 bool CPVT_VariableText::Iterator::NextWord() {
   if (cur_pos_ == vt_->GetEndWordPlace()) {
     return false;
@@ -127,7 +143,6 @@ bool CPVT_VariableText::Iterator::NextLine() {
 }
 
 bool CPVT_VariableText::Iterator::GetWord(CPVT_Word& word) const {
-  word.WordPlace = cur_pos_;
   if (!fxcrt::IndexInBounds(vt_->section_array_, cur_pos_.nSecIndex)) {
     return false;
   }
@@ -142,16 +157,13 @@ bool CPVT_VariableText::Iterator::GetWord(CPVT_Word& word) const {
     return false;
   }
 
-  word.Word = pInfo->Word;
-  word.nCharset = pInfo->nCharset;
-  word.fWidth = vt_->GetWordWidth(*pInfo);
-  word.ptWord =
+  word = CPVT_Word(
+      pInfo->Word, pInfo->nCharset,
       vt_->InToOut(CFX_PointF(pInfo->fWordX + pSection->GetRect().left,
-                              pInfo->fWordY + pSection->GetRect().top));
-  word.fAscent = vt_->GetWordAscent(*pInfo);
-  word.fDescent = vt_->GetWordDescent(*pInfo);
-  word.nFontIndex = pInfo->nFontIndex;
-  word.fFontSize = vt_->GetWordFontSize();
+                              pInfo->fWordY + pSection->GetRect().top)),
+      vt_->GetWordAscent(*pInfo), vt_->GetWordDescent(*pInfo),
+      vt_->GetWordWidth(*pInfo), pInfo->nFontIndex, vt_->GetFontSize(),
+      pInfo->is_rtl);
   return true;
 }
 
@@ -628,10 +640,6 @@ const CFX_FloatRect& CPVT_VariableText::GetPlateRect() const {
   return plate_rect_;
 }
 
-float CPVT_VariableText::GetWordFontSize() const {
-  return GetFontSize();
-}
-
 float CPVT_VariableText::GetWordWidth(int32_t nFontIndex,
                                       uint16_t Word,
                                       uint16_t SubWord,
@@ -643,7 +651,7 @@ float CPVT_VariableText::GetWordWidth(int32_t nFontIndex,
 
 float CPVT_VariableText::GetWordWidth(const CPVT_WordInfo& WordInfo) const {
   return GetWordWidth(WordInfo.nFontIndex, WordInfo.Word, GetSubWord(),
-                      GetWordFontSize(), WordInfo.fWordTail);
+                      GetFontSize(), WordInfo.fWordTail);
 }
 
 float CPVT_VariableText::GetLineAscent() {
@@ -677,11 +685,11 @@ float CPVT_VariableText::GetWordDescent(const CPVT_WordInfo& WordInfo,
 }
 
 float CPVT_VariableText::GetWordAscent(const CPVT_WordInfo& WordInfo) const {
-  return GetFontAscent(WordInfo.nFontIndex, GetWordFontSize());
+  return GetFontAscent(WordInfo.nFontIndex, GetFontSize());
 }
 
 float CPVT_VariableText::GetWordDescent(const CPVT_WordInfo& WordInfo) const {
-  return GetFontDescent(WordInfo.nFontIndex, GetWordFontSize());
+  return GetFontDescent(WordInfo.nFontIndex, GetFontSize());
 }
 
 float CPVT_VariableText::GetLineLeading() {
@@ -956,10 +964,6 @@ CPVT_VariableText::Provider* CPVT_VariableText::GetProvider() {
 
 CFX_PointF CPVT_VariableText::GetBTPoint() const {
   return CFX_PointF(plate_rect_.left, plate_rect_.top);
-}
-
-CFX_PointF CPVT_VariableText::GetETPoint() const {
-  return CFX_PointF(plate_rect_.right, plate_rect_.bottom);
 }
 
 CFX_PointF CPVT_VariableText::InToOut(const CFX_PointF& point) const {
